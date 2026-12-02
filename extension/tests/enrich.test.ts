@@ -1067,8 +1067,6 @@ describe('enrichLexemes — validation', () => {
     ).rejects.toThrow(/DeepSeek response was truncated/);
   });
 });
- 
-});
 
 describe('enrichLexemes — API errors', () => {
   it('throws on HTTP 401 with the status and body excerpt', async () => {
