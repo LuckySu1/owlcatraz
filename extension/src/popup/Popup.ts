@@ -408,7 +408,9 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
       } else if (status.syncJob?.status === 'failed') {
         state.view = {
           kind: 'error',
-          message: status.syncJob.error ?? 'The previous sync stopped. Cached data and notes already written to Anki are preserved; resume to continue.',
+          message:
+            status.syncJob.error ??
+            'The previous sync stopped. Cached data and notes already written to Anki are preserved; resume to continue.',
           canRetry: true,
         };
       } else if (status.syncJob?.status === 'complete' && status.syncJob.result) {
@@ -480,7 +482,8 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     if (ack === undefined || !ack.accepted) {
       state.view = {
         kind: 'error',
-        message: 'A background sync job is already active. Reopen the popup to see its persisted progress.',
+        message:
+          'A background sync job is already active. Reopen the popup to see its persisted progress.',
       };
       rerender();
     }

@@ -279,8 +279,10 @@ export async function ensureNoteType(modelName: string, options: InvokeOptions):
         `Anki note type "${modelName}" has an unsupported field layout. Expected [${expectedFields.join(', ')}], got [${Array.isArray(existing) ? existing.join(', ') : String(existing)}]. No notes were changed.`,
       );
     }
-    const stored = await ankiInvoke<unknown>('modelTemplates', { modelName }, options) as
-      Record<string, { Front?: string; Back?: string }> | null;
+    const stored = (await ankiInvoke<unknown>('modelTemplates', { modelName }, options)) as Record<
+      string,
+      { Front?: string; Back?: string }
+    > | null;
     let match = stored !== null && typeof stored === 'object';
     if (match && stored !== null) {
       for (const template of templatesForThisModel) {
@@ -293,18 +295,23 @@ export async function ensureNoteType(modelName: string, options: InvokeOptions):
     }
     if (!match) {
       const templates: Record<string, { Front: string; Back: string }> = {};
-      for (const template of templatesForThisModel) templates[template.Name] = { Front: template.Front, Back: template.Back };
+      for (const template of templatesForThisModel)
+        templates[template.Name] = { Front: template.Front, Back: template.Back };
       await ankiInvoke('updateModelTemplates', { model: { name: modelName, templates } }, options);
     }
     return;
   }
-  await ankiInvoke('createModel', {
-    modelName,
-    inOrderFields: expectedFields,
-    css: NOTE_TYPE_CSS,
-    isCloze: false,
-    cardTemplates: templatesForThisModel,
-  }, options);
+  await ankiInvoke(
+    'createModel',
+    {
+      modelName,
+      inOrderFields: expectedFields,
+      css: NOTE_TYPE_CSS,
+      isCloze: false,
+      cardTemplates: templatesForThisModel,
+    },
+    options,
+  );
 }
 
 export function formatPOS(enrichment: Enrichment): string {
@@ -455,7 +462,11 @@ interface PendingAudio {
   note: NoteData;
   lemmaKey: string;
 }
-async function storeOriginalAudio(url: string, options: SyncOptions, invokeOpts: InvokeOptions): Promise<string> {
+async function storeOriginalAudio(
+  url: string,
+  options: SyncOptions,
+  invokeOpts: InvokeOptions,
+): Promise<string> {
   const fetchAudio = options.audioFetchImpl ?? options.fetchImpl ?? fetch;
   let bytes: Uint8Array;
   try {
@@ -463,7 +474,9 @@ async function storeOriginalAudio(url: string, options: SyncOptions, invokeOpts:
     if (!response.ok) throw new Error(`audio fetch HTTP ${String(response.status)}`);
     bytes = new Uint8Array(await response.arrayBuffer());
   } catch (error) {
-    throw new AudioDownloadError(error instanceof Error ? error.message : String(error), { cause: error });
+    throw new AudioDownloadError(error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
   }
   const hash = await sha256Hex(url);
   const filename = `${AUDIO_FILENAME_PREFIX}${hash}.mp3`;
@@ -498,7 +511,11 @@ async function backfillAudio(
         try {
           const audioTag = await getAudio(url);
           // Partial field update means AudioTTS stays untouched.
-          await ankiInvoke('updateNoteFields', { note: { id: item.noteId, fields: { Audio: audioTag } } }, invokeOpts);
+          await ankiInvoke(
+            'updateNoteFields',
+            { note: { id: item.noteId, fields: { Audio: audioTag } } },
+            invokeOpts,
+          );
           result.audioStored += 1;
         } catch (error) {
           if (!(error instanceof AudioDownloadError)) throw error;
@@ -507,7 +524,11 @@ async function backfillAudio(
         }
       }
       completed += 1;
-      options.onAudioProgress?.(completed, queue.length, `Original audio: ${String(completed)} / ${String(queue.length)}.`);
+      options.onAudioProgress?.(
+        completed,
+        queue.length,
+        `Original audio: ${String(completed)} / ${String(queue.length)}.`,
+      );
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
@@ -557,14 +578,24 @@ function fieldsEqual(a: Record<string, string>, b: Record<string, string>): bool
 }
 
 export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promise<SyncResult> {
-  const result: SyncResult = { added: 0, skipped: 0, updated: 0, audioStored: 0, audioFailed: 0, failed: [] };
+  const result: SyncResult = {
+    added: 0,
+    skipped: 0,
+    updated: 0,
+    audioStored: 0,
+    audioFailed: 0,
+    failed: [],
+  };
   const ankiUrl = options.ankiUrl ?? DEFAULT_ANKI_URL;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const modelName = options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
+  const modelName =
+    options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
   const invokeOpts: InvokeOptions = { ankiUrl, fetchImpl };
   const version = await ankiInvoke<unknown>('version', {}, invokeOpts);
   if (typeof version !== 'number' || version < ANKI_CONNECT_VERSION) {
-    throw new Error(`AnkiConnect returned version ${String(version)} but ${String(ANKI_CONNECT_VERSION)}+ is required. Install/update AnkiConnect.`);
+    throw new Error(
+      `AnkiConnect returned version ${String(version)} but ${String(ANKI_CONNECT_VERSION)}+ is required. Install/update AnkiConnect.`,
+    );
   }
   await ensureDeck(options.deckName, invokeOpts);
   await ensureNoteType(modelName, invokeOpts);
@@ -602,27 +633,47 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
     }
     try {
       if (!fieldsEqual(fields, candidate.existing.fields)) {
-        await ankiInvoke('updateNoteFields', { note: { id: candidate.existing.noteId, fields } }, invokeOpts);
+        await ankiInvoke(
+          'updateNoteFields',
+          { note: { id: candidate.existing.noteId, fields } },
+          invokeOpts,
+        );
         result.updated += 1;
       } else {
         result.skipped += 1;
       }
-      await ankiInvoke('updateNoteTags', {
-        note: candidate.existing.noteId,
-        tags: nextTags(candidate.existing.tags, candidate.note.language),
-      }, invokeOpts);
+      await ankiInvoke(
+        'updateNoteTags',
+        {
+          note: candidate.existing.noteId,
+          tags: nextTags(candidate.existing.tags, candidate.note.language),
+        },
+        invokeOpts,
+      );
       if (!existingAudio && candidate.note.lexeme.audioURL && options.skipAudio !== true) {
-        audioQueue.push({ noteId: candidate.existing.noteId, note: candidate.note, lemmaKey: candidate.lemmaKey });
+        audioQueue.push({
+          noteId: candidate.existing.noteId,
+          note: candidate.note,
+          lemmaKey: candidate.lemmaKey,
+        });
       }
     } catch (error) {
-      result.failed.push({ lemmaKey: candidate.lemmaKey, reason: `update failed: ${error instanceof Error ? error.message : String(error)}` });
+      result.failed.push({
+        lemmaKey: candidate.lemmaKey,
+        reason: `update failed: ${error instanceof Error ? error.message : String(error)}`,
+      });
     }
     processed += 1;
-    options.onProgress?.(processed, notes.length, `Checked/updated notes: ${String(processed)} / ${String(notes.length)}.`);
+    options.onProgress?.(
+      processed,
+      notes.length,
+      `Checked/updated notes: ${String(processed)} / ${String(notes.length)}.`,
+    );
   }
 
   const batchSize = options.batchSize ?? 50;
-  if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error(`Invalid batchSize: ${String(batchSize)}`);
+  if (!Number.isInteger(batchSize) || batchSize < 1)
+    throw new Error(`Invalid batchSize: ${String(batchSize)}`);
   for (let offset = 0; offset < toAdd.length; offset += batchSize) {
     const candidates = toAdd.slice(offset, offset + batchSize);
     const built = candidates.map((candidate) => {
@@ -636,7 +687,11 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
       options: {
         allowDuplicate: false,
         duplicateScope: 'deck',
-        duplicateScopeOptions: { deckName: options.deckName, checkChildren: false, checkAllModels: false },
+        duplicateScopeOptions: {
+          deckName: options.deckName,
+          checkChildren: false,
+          checkAllModels: false,
+        },
       },
       tags: [NOTE_TAGS_BASE, item.language, BUILD_TAG_CURRENT],
     }));
@@ -653,7 +708,9 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
       }
     }
     if (!Array.isArray(ids) || ids.length !== built.length) {
-      throw new Error(`AnkiConnect addNotes returned an unexpected number of IDs; expected ${String(built.length)}.`);
+      throw new Error(
+        `AnkiConnect addNotes returned an unexpected number of IDs; expected ${String(built.length)}.`,
+      );
     }
     for (let index = 0; index < ids.length; index += 1) {
       const id = ids[index];
@@ -666,7 +723,11 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
         const found = await ankiInvoke<number[]>('findNotes', { query }, invokeOpts);
         noteId = Array.isArray(found) && typeof found[0] === 'number' ? found[0] : null;
         if (noteId !== null) result.skipped += 1;
-        else result.failed.push({ lemmaKey: builtNote.lemmaKey, reason: 'addNotes returned null but no existing note was found' });
+        else
+          result.failed.push({
+            lemmaKey: builtNote.lemmaKey,
+            reason: 'addNotes returned null but no existing note was found',
+          });
       } else {
         result.added += 1;
       }

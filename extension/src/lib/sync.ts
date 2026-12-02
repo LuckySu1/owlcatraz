@@ -282,7 +282,14 @@ export async function runFullSync(config: SyncConfig): Promise<FullSyncResult> {
   }
 
   const allNotes: NoteData[] = [];
-  const aggregate: SyncResult = { added: 0, skipped: 0, updated: 0, audioStored: 0, audioFailed: 0, failed: [] };
+  const aggregate: SyncResult = {
+    added: 0,
+    skipped: 0,
+    updated: 0,
+    audioStored: 0,
+    audioFailed: 0,
+    failed: [],
+  };
   const enrichmentBatchSize = 100;
   const ankiFetch = config.ankiFetchImpl ?? config.fetchImpl;
   const audioFetch = config.audioFetchImpl ?? config.fetchImpl;
@@ -314,17 +321,20 @@ export async function runFullSync(config: SyncConfig): Promise<FullSyncResult> {
       languageModule,
       storage: config.storage,
       fetchImpl: config.fetchImpl,
-      onProgress: (enriched, pendingTotal) => emit(config, {
-        step: 'enrich',
-        current: offset + Math.min(enriched, pendingTotal),
-        total: lexemes.length,
-        message: `DeepSeek batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}: ${String(enriched)} / ${String(pendingTotal)} uncached words processed.`,
-      }),
+      onProgress: (enriched, pendingTotal) =>
+        emit(config, {
+          step: 'enrich',
+          current: offset + Math.min(enriched, pendingTotal),
+          total: lexemes.length,
+          message: `DeepSeek batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}: ${String(enriched)} / ${String(pendingTotal)} uncached words processed.`,
+        }),
     });
     const batchNotes: NoteData[] = batch.map((lexeme, index) => {
       const enrichment = enrichments[index];
       if (!enrichment) {
-        throw new Error(`runFullSync: missing enrichment for "${lexeme.text}" at index ${String(offset + index)}`);
+        throw new Error(
+          `runFullSync: missing enrichment for "${lexeme.text}" at index ${String(offset + index)}`,
+        );
       }
       return { lexeme, enrichment, language: course.learningLanguage };
     });
@@ -344,12 +354,13 @@ export async function runFullSync(config: SyncConfig): Promise<FullSyncResult> {
       skipAudio: true,
       deferAudio: true,
       batchSize: config.ankiBatchSize ?? 50,
-      onProgress: (current, total, message) => emit(config, {
-        step: 'sync-anki',
-        current: offset + Math.min(current, total),
-        total: lexemes.length,
-        message: `Text batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}: ${message}`,
-      }),
+      onProgress: (current, total, message) =>
+        emit(config, {
+          step: 'sync-anki',
+          current: offset + Math.min(current, total),
+          total: lexemes.length,
+          message: `Text batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}: ${message}`,
+        }),
     });
     aggregate.added += textResult.added;
     aggregate.updated += textResult.updated;

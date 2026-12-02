@@ -3,7 +3,13 @@ import { loadSettings } from '../lib/settings';
 import { decodeUserIdFromJwt, fetchUserProfile, readJwtCookie } from '../lib/duolingo';
 import { extractCurrentCourse, runFullSync, type SyncProgress } from '../lib/sync';
 import { resolveDeckName } from '../lib/lang/registry';
-import type { PopupMessage, StartSyncAck, StartSyncMessage, StatusMessage, SyncJobSnapshot } from '../lib/messages';
+import type {
+  PopupMessage,
+  StartSyncAck,
+  StartSyncMessage,
+  StatusMessage,
+  SyncJobSnapshot,
+} from '../lib/messages';
 
 // Duolingo's API rejects POSTs whose Origin header is `chrome-extension://…`
 // with a bare 403. Stripping the Origin header on duolingo.com requests
@@ -80,8 +86,13 @@ let resumeCheckInFlight = false;
 async function readPersistedJob(): Promise<SyncJobSnapshot | null> {
   const stored = await chrome.storage.local.get(JOB_STORAGE_KEY);
   const job = stored[JOB_STORAGE_KEY] as SyncJobSnapshot | undefined;
-  if (!job || typeof job !== 'object' || typeof job.id !== 'string' ||
-      !['running', 'complete', 'failed'].includes(job.status)) return null;
+  if (
+    !job ||
+    typeof job !== 'object' ||
+    typeof job.id !== 'string' ||
+    !['running', 'complete', 'failed'].includes(job.status)
+  )
+    return null;
   return job;
 }
 
@@ -93,8 +104,10 @@ function userFacingError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/HTTP 401/.test(message)) return 'DeepSeek API Key 无效（HTTP 401）。请检查 API Key 后重试。';
   if (/HTTP 402/.test(message)) return 'DeepSeek API 余额不足（HTTP 402）。请检查账户余额。';
-  if (/HTTP 429/.test(message)) return '请求频率受限（HTTP 429）。请稍后重试；已缓存内容和已写入卡片会保留。';
-  if (/AnkiConnect request|AnkiConnect HTTP/.test(message)) return `AnkiConnect 连接失败：${message}。请检查 Anki 和 AnkiConnect。`;
+  if (/HTTP 429/.test(message))
+    return '请求频率受限（HTTP 429）。请稍后重试；已缓存内容和已写入卡片会保留。';
+  if (/AnkiConnect request|AnkiConnect HTTP/.test(message))
+    return `AnkiConnect 连接失败：${message}。请检查 Anki 和 AnkiConnect。`;
   if (/Not logged in/.test(message)) return 'Duolingo 登录状态已失效，请重新登录。';
   return message;
 }
@@ -208,7 +221,9 @@ async function resumePersistedJob(): Promise<void> {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RESUME_ALARM_NAME) void resumePersistedJob();
 });
-void resumePersistedJob().catch((error: unknown) => console.error('owlcatraz: recovery check failed', error));
+void resumePersistedJob().catch((error: unknown) =>
+  console.error('owlcatraz: recovery check failed', error),
+);
 
 async function handleGetStatus(): Promise<StatusMessage> {
   const syncJob = await readPersistedJob();
@@ -282,10 +297,12 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
     if (msg.type === 'startSync') {
-      void dispatchStartSync(msg).then(sendResponse).catch((error: unknown) => {
-        console.error('owlcatraz: could not persist sync job', error);
-        sendResponse({ accepted: false });
-      });
+      void dispatchStartSync(msg)
+        .then(sendResponse)
+        .catch((error: unknown) => {
+          console.error('owlcatraz: could not persist sync job', error);
+          sendResponse({ accepted: false });
+        });
       return true;
     }
     return false;

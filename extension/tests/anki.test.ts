@@ -327,7 +327,9 @@ describe('French note type migration', () => {
       },
       modelTemplates: () => ({ 'French → Chinese': { Front: 'old', Back: 'old' } }),
       updateModelTemplates: (params) => {
-        const payload = params as { model: { templates: Record<string, { Front: string; Back: string }> } };
+        const payload = params as {
+          model: { templates: Record<string, { Front: string; Back: string }> };
+        };
         expect(payload.model.templates['French → Chinese']?.Front).toContain('{{AudioTTS}}');
         return null;
       },
