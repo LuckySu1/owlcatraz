@@ -12,7 +12,7 @@ import type { MorphologyResult } from '../src/lib/lang/types';
 import { el } from '../src/lib/lang/el';
 import { fr } from '../src/lib/lang/fr';
 
-const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
+const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 
 function lex(text: string, translations: string[] = []): EnrichmentInput['lexeme'] {
   return { text, translations, audioURL: null, isNew: false };
@@ -61,20 +61,24 @@ function makeEnrichment(partial: Partial<Enrichment> & { text: string }): Enrich
 
 function mockToolResponse(enrichments: unknown[]): Response {
   const body = {
-    id: 'msg_test',
-    type: 'message',
-    role: 'assistant',
-    model: 'claude-haiku-4-5',
-    stop_reason: 'tool_use',
-    content: [
+    id: 'chatcmpl_test',
+    choices: [
       {
-        type: 'tool_use',
-        id: 'tu_test',
-        name: __test.TOOL_NAME,
-        input: { enrichments },
+        index: 0,
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'call_test',
+              type: 'function',
+              function: { name: __test.TOOL_NAME, arguments: JSON.stringify({ enrichments }) },
+            },
+          ],
+        },
       },
     ],
-    usage: { input_tokens: 100, output_tokens: 50 },
   };
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -193,29 +197,33 @@ describe('enrichLexemes — cache miss → API call', () => {
     const firstCall = calls[0];
     expect(firstCall).toBeDefined();
     const [url, init] = firstCall as [string, RequestInit];
-    expect(url).toBe(ANTHROPIC_URL);
+    expect(url).toBe(DEEPSEEK_URL);
 
     const headers = init.headers as Record<string, string>;
-    expect(headers['x-api-key']).toBe('sk-test');
-    expect(headers['anthropic-version']).toBe('2023-06-01');
+    expect(headers['Authorization']).toBe('Bearer sk-test');
     expect(headers['content-type']).toBe('application/json');
-    expect(headers['anthropic-dangerous-direct-browser-access']).toBe('true');
 
     expect(init.method).toBe('POST');
     const body = JSON.parse(init.body as string) as {
       model: string;
-      tools: { name: string; input_schema: unknown }[];
-      tool_choice: { type: string; name: string };
+      tools: { type: string; function: { name: string; parameters: unknown } }[];
+      tool_choice: { type: string; function: { name: string } };
+      thinking: { type: string };
       messages: { role: string; content: string }[];
-      system: string;
     };
-    expect(body.model).toBe('claude-haiku-4-5');
+    expect(body.model).toBe('deepseek-flash');
+    expect(body.thinking).toEqual({ type: 'disabled' });
     expect(body.tools).toHaveLength(1);
-    expect(body.tools[0]?.name).toBe('record_enrichments');
-    expect(body.tool_choice).toEqual({ type: 'tool', name: 'record_enrichments' });
-    expect(body.messages[0]?.role).toBe('user');
-    expect(body.messages[0]?.content).toContain(text);
-    expect(body.system).toContain('Greek linguistics');
+    expect(body.tools[0]?.type).toBe('function');
+    expect(body.tools[0]?.function.name).toBe('record_enrichments');
+    expect(body.tool_choice).toEqual({
+      type: 'function',
+      function: { name: 'record_enrichments' },
+    });
+    expect(body.messages[0]?.role).toBe('system');
+    expect(body.messages[0]?.content).toContain('Greek linguistics');
+    expect(body.messages[1]?.role).toBe('user');
+    expect(body.messages[1]?.content).toContain(text);
 
     expect(result).toEqual([enrichment]);
 
@@ -235,14 +243,14 @@ describe('enrichLexemes — cache miss → API call', () => {
     await enrichLexemes([needsLlm('γράφω')], {
       apiKey: 'sk',
       languageModule: el,
-      model: 'claude-sonnet-4-6',
+      model: 'deepseek-v4-pro',
       storage: memoryStorage(),
       fetchImpl,
     });
     const calls = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls;
     const init = (calls[0] as [string, RequestInit])[1];
     const body = JSON.parse(init.body as string) as { model: string };
-    expect(body.model).toBe('claude-sonnet-4-6');
+    expect(body.model).toBe('deepseek-v4-pro');
   });
 });
 
@@ -260,7 +268,7 @@ describe('enrichLexemes — batching', () => {
       };
       // Pull the embedded JSON payload of lexemes back out of the user message
       // and produce one enrichment per supplied text.
-      const content = body.messages[0]?.content ?? '';
+      const content = body.messages[1]?.content ?? '';
       const match = content.match(/Lexemes to enrich[^:]*:\n(\[.*\])$/s);
       const parsed = match ? (JSON.parse(match[1] ?? '[]') as { text: string }[]) : [];
       callIdx += 1;
@@ -286,7 +294,7 @@ describe('enrichLexemes — batching', () => {
     const sizes = calls.map((c) => {
       const init = (c as [string, RequestInit])[1];
       const body = JSON.parse(init.body as string) as { messages: { content: string }[] };
-      const content = body.messages[0]?.content ?? '';
+      const content = body.messages[1]?.content ?? '';
       const m = content.match(/Lexemes to enrich[^:]*:\n(\[.*\])$/s);
       return (JSON.parse(m?.[1] ?? '[]') as unknown[]).length;
     });
@@ -304,7 +312,7 @@ describe('enrichLexemes — batching', () => {
       const body = JSON.parse(((init?.body as string) ?? '') || '{}') as {
         messages: { content: string }[];
       };
-      const content = body.messages[0]?.content ?? '';
+      const content = body.messages[1]?.content ?? '';
       const m = content.match(/Lexemes to enrich[^:]*:\n(\[.*\])$/s);
       const parsed = JSON.parse(m?.[1] ?? '[]') as { text: string }[];
       return mockToolResponse(
@@ -326,7 +334,7 @@ describe('enrichLexemes — batching', () => {
 
 describe('enrichLexemes — LLM omissions', () => {
   it('re-queues missing items so a subsequent batch picks them up', async () => {
-    // Haiku occasionally drops an entry from a tool-call array on large
+    // The model occasionally drops an entry from a tool-call array on large
     // batches (user-reported: ζέβρα disappeared from a 100-item run). The
     // queue-based loop should pick up the dropped entry on the next batch.
     const inputs = [needsLlm('a'), needsLlm('b'), needsLlm('c')];
@@ -336,7 +344,7 @@ describe('enrichLexemes — LLM omissions', () => {
       const body = JSON.parse(((init?.body as string) ?? '') || '{}') as {
         messages: { content: string }[];
       };
-      const content = body.messages[0]?.content ?? '';
+      const content = body.messages[1]?.content ?? '';
       const m = content.match(/Lexemes to enrich[^:]*:\n(\[.*\])$/s);
       const parsed = JSON.parse(m?.[1] ?? '[]') as { text: string }[];
       // First call: drop 'b'. Second call: return whatever we got.
@@ -364,7 +372,7 @@ describe('enrichLexemes — LLM omissions', () => {
     const secondBody = JSON.parse(secondInit.body as string) as {
       messages: { content: string }[];
     };
-    const secondMatch = secondBody.messages[0]?.content.match(
+    const secondMatch = secondBody.messages[1]?.content.match(
       /Lexemes to enrich[^:]*:\n(\[.*\])$/s,
     );
     const secondParsed = JSON.parse(secondMatch?.[1] ?? '[]') as { text: string }[];
@@ -398,7 +406,7 @@ describe('enrichLexemes — per-batch progress', () => {
       const body = JSON.parse(((init?.body as string) ?? '') || '{}') as {
         messages: { content: string }[];
       };
-      const content = body.messages[0]?.content ?? '';
+      const content = body.messages[1]?.content ?? '';
       const m = content.match(/Lexemes to enrich[^:]*:\n(\[.*\])$/s);
       const parsed = JSON.parse(m?.[1] ?? '[]') as { text: string }[];
       return mockToolResponse(parsed.map((p) => makeEnrichment({ text: p.text, lemma: p.text })));
@@ -482,7 +490,7 @@ describe('enrichLexemes — mixed (cached + pass-through + LLM)', () => {
       const body = JSON.parse(((init?.body as string) ?? '') || '{}') as {
         messages: { content: string }[];
       };
-      const content = body.messages[0]?.content ?? '';
+      const content = body.messages[1]?.content ?? '';
       const m = content.match(/Lexemes to enrich[^:]*:\n(\[.*\])$/s);
       const parsed = JSON.parse(m?.[1] ?? '[]') as { text: string }[];
       // Verify the body holds only the 3 LLM-bound texts.
@@ -521,6 +529,182 @@ describe('enrichLexemes — mixed (cached + pass-through + LLM)', () => {
     expect(result[1]?.pos).toBe('noun');
     expect(result[1]?.article).toBe('το');
     expect(result[3]?.pos).toBe('noun'); // LLM-returned
+  });
+});
+
+describe('enrichLexemes — French → Chinese', () => {
+  it('requests Chinese meanings and returns the indefinite article for French nouns', async () => {
+    const input: EnrichmentInput = {
+      lexeme: lex('maison', ['house']),
+      morphology: fr.inferMorphology(lex('maison', ['house'])),
+    };
+    const requestBodies: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requestBodies.push(JSON.parse((init?.body as string) ?? '{}') as Record<string, unknown>);
+      return mockToolResponse([
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子；住宅',
+        },
+      ]);
+    }) as unknown as typeof fetch;
+
+    const [result] = await enrichLexemes([input], {
+      apiKey: 'sk-test',
+      languageModule: fr,
+      storage: memoryStorage(),
+      fetchImpl,
+    });
+
+    expect(result).toMatchObject({
+      text: 'maison',
+      pos: 'noun',
+      gender: 'f',
+      number: 'singular',
+      article: 'une',
+      lemma: 'maison',
+      meaningZh: '房子；住宅',
+    });
+    const requestBody = requestBodies[0];
+    if (requestBody === undefined) throw new Error('DeepSeek fetch was not called');
+    const body = requestBody as unknown as {
+      thinking?: { type?: string };
+      tool_choice?: unknown;
+      tools?: Array<{
+        function?: {
+          parameters?: {
+            properties?: {
+              enrichments?: { items?: { required?: string[] } };
+            };
+          };
+        };
+      }>;
+    };
+    expect(body.thinking).toEqual({ type: 'disabled' });
+    expect(body.tool_choice).toEqual({
+      type: 'function',
+      function: { name: 'record_enrichments' },
+    });
+    expect(
+      body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required,
+    ).toContain('meaningZh');
+    expect(
+      body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required,
+    ).toContain('article');
+  });
+
+  it('rejects a French noun when its gender or indefinite article is missing', async () => {
+    const input: EnrichmentInput = {
+      lexeme: lex('maison', ['house']),
+      morphology: fr.inferMorphology(lex('maison', ['house'])),
+    };
+    const fetchImpl = vi.fn(async () =>
+      mockToolResponse([
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: null,
+          number: 'singular',
+          article: null,
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子',
+        },
+      ]),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      enrichLexemes([input], {
+        apiKey: 'sk-test',
+        languageModule: fr,
+        storage: memoryStorage(),
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/French noun.*must include gender, number, and an indefinite article/);
+  });
+
+  it('rejects a French lexeme when the Chinese meaning is missing', async () => {
+    const input: EnrichmentInput = {
+      lexeme: lex('bonjour', ['hello']),
+      morphology: fr.inferMorphology(lex('bonjour', ['hello'])),
+    };
+    const fetchImpl = vi.fn(async () =>
+      mockToolResponse([
+        {
+          text: 'bonjour',
+          pos: 'interjection',
+          gender: null,
+          number: null,
+          article: null,
+          lemma: 'bonjour',
+          inflection: null,
+          notes: null,
+        },
+      ]),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      enrichLexemes([input], {
+        apiKey: 'sk-test',
+        languageModule: fr,
+        storage: memoryStorage(),
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/missing its Chinese meaning/);
+  });
+
+  it('re-enriches old French cache entries that do not contain Chinese meaning', async () => {
+    const input: EnrichmentInput = {
+      lexeme: lex('maison', ['house']),
+      morphology: fr.inferMorphology(lex('maison', ['house'])),
+    };
+    const key = await __test.cacheKey(fr.code, 'maison');
+    const oldEntry = {
+      enrichment: {
+        text: 'maison',
+        pos: 'noun',
+        gender: 'f',
+        number: 'singular',
+        article: 'une',
+        lemma: 'maison',
+        inflection: null,
+        notes: null,
+      },
+      cachedAt: 123,
+    };
+    const storage = memoryStorage({ [key]: oldEntry });
+    const fetchImpl = vi.fn(async () =>
+      mockToolResponse([
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子',
+        },
+      ]),
+    ) as unknown as typeof fetch;
+
+    const [result] = await enrichLexemes([input], {
+      apiKey: 'sk-test',
+      languageModule: fr,
+      storage,
+      fetchImpl,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result?.meaningZh).toBe('房子');
   });
 });
 
@@ -573,7 +757,7 @@ describe('enrichLexemes — validation', () => {
 
   it('force-nulls an out-of-enum article on a non-noun instead of throwing (the word "les")', async () => {
     // Regression: the French definite article "les" is itself a vocabulary
-    // word. Haiku classifies it pos:"article" and echoes "les" into the
+    // word. The model classifies it pos:"article" and echoes "les" into the
     // article field — which is NOT in fr's indefinite-only {un, une, des}.
     // The enum checks are gated on isNoun, so a non-noun's article/gender/
     // number are force-nulled rather than aborting the whole sync over a value
@@ -602,6 +786,7 @@ describe('enrichLexemes — validation', () => {
           article: 'les', // out of fr's {un,une,des} → force-nulled, not thrown
           lemma: 'les',
           notes: 'plural definite article',
+          meaningZh: '定冠词（复数）',
         },
       ]),
     ) as unknown as typeof fetch;
@@ -623,7 +808,7 @@ describe('enrichLexemes — validation', () => {
   });
 
   it('strips article, gender, number on non-nouns even when LLM returns them', async () => {
-    // Regression: Haiku occasionally returns e.g. `pos:"adjective",
+    // Regression: DeepSeek occasionally returns e.g. `pos:"adjective",
     // article:"ο"` for μάλλινος. Without sanitization these phantom fields
     // surface in Anki as "ο μάλλινος" — the article belongs to the modified
     // noun, not to the adjective itself.
@@ -772,12 +957,20 @@ describe('enrichLexemes — validation', () => {
     ).resolves.toHaveLength(1);
   });
 
-  it('throws when the response has no tool_use block', async () => {
+  it('throws when the response has no function tool call', async () => {
     const fetchImpl = vi.fn(
       async () =>
-        new Response(JSON.stringify({ content: [{ type: 'text', text: 'no tool used' }] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { role: 'assistant', content: 'no tool used' },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
     ) as unknown as typeof fetch;
     await expect(
       enrichLexemes([needsLlm('γράφω')], {
@@ -786,11 +979,11 @@ describe('enrichLexemes — validation', () => {
         storage: memoryStorage(),
         fetchImpl,
       }),
-    ).rejects.toThrow(/no tool_use block/);
+    ).rejects.toThrow(/returned no function tool call/);
   });
 
-  it('includes the offending tool input when enrichments is not an array (diagnostic)', async () => {
-    // Regression: when Haiku ignores the schema (here it wraps the result in an
+  it('includes the offending function arguments when enrichments is not an array (diagnostic)', async () => {
+    // Regression: when DeepSeek ignores the schema (here it wraps the result in an
     // object instead of an array), the structural error must surface WHAT came
     // back so the failure is diagnosable from the service-worker console rather
     // than an opaque "is not an array".
@@ -798,11 +991,24 @@ describe('enrichLexemes — validation', () => {
       async () =>
         new Response(
           JSON.stringify({
-            content: [
+            choices: [
               {
-                type: 'tool_use',
-                name: 'record_enrichments',
-                input: { enrichments: { unexpected: 'object-instead-of-array' } },
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      id: 'call_bad_shape',
+                      type: 'function',
+                      function: {
+                        name: 'record_enrichments',
+                        arguments: JSON.stringify({
+                          enrichments: { unexpected: 'object-instead-of-array' },
+                        }),
+                      },
+                    },
+                  ],
+                },
               },
             ],
           }),
@@ -816,23 +1022,35 @@ describe('enrichLexemes — validation', () => {
         storage: memoryStorage(),
         fetchImpl,
       }),
-    ).rejects.toThrow(/enrichments is not an array.*object-instead-of-array/s);
+    ).rejects.toThrow(/function arguments have no enrichments array.*object-instead-of-array/s);
   });
 
-  it('throws a specific truncation error when stop_reason=max_tokens', async () => {
-    // Even though the tool_use block looks well-formed here, the dedicated
-    // truncation check should fire *before* we hand the (potentially partial)
-    // input to validateEnrichment, so the user gets an actionable error.
+  it('throws a specific truncation error when finish_reason=length', async () => {
+    // The OpenAI-compatible response uses finish_reason="length" when the
+    // completion is truncated. The truncation check must fire before parsing
+    // incomplete function arguments.
     const fetchImpl = vi.fn(
       async () =>
         new Response(
           JSON.stringify({
-            stop_reason: 'max_tokens',
-            content: [
+            choices: [
               {
-                type: 'tool_use',
-                name: 'record_enrichments',
-                input: { enrichments: [{ text: 'γράφω', pos: 'verb', lemma: 'γράφω' }] },
+                finish_reason: 'length',
+                message: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      id: 'call_truncated',
+                      type: 'function',
+                      function: {
+                        name: 'record_enrichments',
+                        arguments: JSON.stringify({
+                          enrichments: [{ text: 'γράφω', pos: 'verb', lemma: 'γράφω' }],
+                        }),
+                      },
+                    },
+                  ],
+                },
               },
             ],
           }),
@@ -846,7 +1064,7 @@ describe('enrichLexemes — validation', () => {
         storage: memoryStorage(),
         fetchImpl,
       }),
-    ).rejects.toThrow(/truncated.*max_tokens/);
+    ).rejects.toThrow(/DeepSeek response was truncated/);
   });
 });
 

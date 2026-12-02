@@ -56,7 +56,7 @@ Some categories of contribution will be declined. Please save your time:
 - **Telemetry, analytics, or any feature that sends user data to a
   developer-controlled server.** The extension is local-first by design;
   the only outbound network traffic is to Duolingo (the user's own
-  session), the Anthropic API (the user's own API key, for grammatical
+  session), the DeepSeek API (the user's own API key, for grammatical
   enrichment), and a local AnkiConnect endpoint.
 - **Aggressive request patterns.** Pagination respects the API's natural
   cursoring; sustained or parallel fan-out against Duolingo's servers is

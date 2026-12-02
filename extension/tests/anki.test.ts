@@ -312,6 +312,103 @@ describe('formatPOS', () => {
   });
 });
 
+describe('French note type migration', () => {
+  it('appends AudioTTS to an older French note type without deleting the original Audio field', async () => {
+    let fields = [...__test.NOTE_TYPE_FIELDS] as string[];
+    let addFieldCalls = 0;
+    const { fetchImpl } = mockAnki({
+      modelNames: () => ['Owlcatraz French'],
+      modelFieldNames: () => fields,
+      modelFieldAdd: (params) => {
+        expect(params).toEqual({ modelName: 'Owlcatraz French', fieldName: 'AudioTTS' });
+        addFieldCalls += 1;
+        fields = [...fields, 'AudioTTS'];
+        return null;
+      },
+      modelTemplates: () => ({ 'French → Chinese': { Front: 'old', Back: 'old' } }),
+      updateModelTemplates: (params) => {
+        const payload = params as {
+          model: { templates: Record<string, { Front: string; Back: string }> };
+        };
+        expect(payload.model.templates['French → Chinese']?.Front).toContain('{{AudioTTS}}');
+        return null;
+      },
+    });
+    await ensureNoteType('Owlcatraz French', { fetchImpl });
+    expect(addFieldCalls).toBe(1);
+    expect(fields).toEqual(__test.FRENCH_NOTE_TYPE_FIELDS);
+  });
+});
+
+describe('French note type — French → Chinese', () => {
+  it('creates one card with the article-prefixed French front and Chinese back', async () => {
+    const createdModels: Record<string, unknown>[] = [];
+    const addedNotes: Record<string, unknown>[] = [];
+    const { fetchImpl } = mockAnki({
+      version: () => 6,
+      deckNames: () => [],
+      createDeck: () => null,
+      modelNames: () => [],
+      createModel: (params) => {
+        createdModels.push(params);
+        return null;
+      },
+      findNotes: () => [],
+      addNotes: (params) => {
+        const payload = params['notes'];
+        if (Array.isArray(payload) && typeof payload[0] === 'object' && payload[0] !== null) {
+          addedNotes.push(payload[0] as Record<string, unknown>);
+        }
+        return [12345];
+      },
+    });
+
+    const result = await syncToAnki(
+      [
+        {
+          lexeme: lex({ text: 'maison', translations: ['house'] }),
+          enrichment: enr({
+            text: 'maison',
+            pos: 'noun',
+            gender: 'f',
+            number: 'singular',
+            article: 'une',
+            lemma: 'maison',
+            meaningZh: '房子；住宅',
+          }),
+          language: 'fr',
+        },
+      ],
+      { deckName: 'Duolingo::French', skipAudio: true, fetchImpl },
+    );
+
+    expect(result.added).toBe(1);
+    const createdModel = createdModels[0];
+    if (createdModel === undefined) throw new Error('French note type was not created');
+    const model = createdModel as unknown as {
+      modelName: string;
+      cardTemplates: { Name: string; Front: string; Back: string }[];
+    };
+    expect(model.modelName).toBe('Owlcatraz French');
+    expect(model.cardTemplates).toHaveLength(1);
+    expect(model.cardTemplates[0]?.Name).toBe('French → Chinese');
+    expect(model.cardTemplates[0]?.Front).toContain('{{TargetWithArticle}}');
+    expect(model.cardTemplates[0]?.Front).toContain('{{Audio}}');
+    expect(model.cardTemplates[0]?.Front).toContain('{{AudioTTS}}');
+    expect(model.cardTemplates[0]?.Front).toContain('原声');
+    expect(model.cardTemplates[0]?.Front).toContain('TTS');
+    expect(model.cardTemplates[0]?.Back).toContain('{{English}}');
+    const addedNote = addedNotes[0];
+    if (addedNote === undefined) throw new Error('French Anki note was not added');
+    const note = addedNote as unknown as { modelName: string; fields: Record<string, string> };
+    expect(note.modelName).toBe('Owlcatraz French');
+    expect(note.fields['TargetWithArticle']).toBe('une maison');
+    expect(note.fields['English']).toBe('房子；住宅');
+    expect(note.fields['Audio']).toBe('');
+    expect(note.fields['AudioTTS']).toBe('');
+  });
+});
+
 describe('syncToAnki — happy path', () => {
   it('runs the full version → ensure → store-media → addNotes sequence', async () => {
     const notes: NoteData[] = [
@@ -356,6 +453,7 @@ describe('syncToAnki — happy path', () => {
     let storeMediaCount = 0;
     let storeMediaPayload: Record<string, unknown> | null = null;
     let addNotesPayload: Record<string, unknown> | null = null;
+    let updatedAudioFields: Record<string, string> | null = null;
     const { fetchImpl, calls } = mockAnki({
       version: () => 6,
       deckNames: () => ['Duolingo::Greek'],
@@ -367,6 +465,10 @@ describe('syncToAnki — happy path', () => {
         storeMediaCount += 1;
         storeMediaPayload = params;
         return params['filename'] as string;
+      },
+      updateNoteFields: (params) => {
+        updatedAudioFields = (params as { note: { fields: Record<string, string> } }).note.fields;
+        return null;
       },
       addNotes: (params) => {
         addNotesPayload = params;
@@ -423,8 +525,9 @@ describe('syncToAnki — happy path', () => {
     expect(ap.notes[0]?.fields['LemmaKey']).toBe('el:σκύλος');
     expect(ap.notes[0]?.fields['TargetWithArticle']).toBe('ο σκύλος');
     expect(ap.notes[0]?.fields['POS']).toBe('noun (masc., sing.)');
-    expect(ap.notes[0]?.fields['Audio']).toBe(sp.filename ? `[sound:${sp.filename}]` : '');
+    expect(ap.notes[0]?.fields['Audio']).toBe('');
     expect(ap.notes[1]?.fields['Audio']).toBe('');
+    expect(updatedAudioFields?.['Audio']).toBe(sp.filename ? `[sound:${sp.filename}]` : '');
     expect(ap.notes[1]?.fields['Inflection']).toBe('1sg present');
     expect(ap.notes[1]?.fields['POS']).toBe('verb');
     expect(ap.notes[2]?.fields['POS']).toBe('phrase');
@@ -486,9 +589,11 @@ describe('syncToAnki — preflight duplicate skip', () => {
             LemmaKey: { value: 'el:b', order: 0 },
             Language: { value: 'el', order: 1 },
             Target: { value: 'b', order: 3 },
+            Audio: { value: '[sound:duolingo_b.mp3]', order: 9 },
           },
         },
       ],
+      updateNoteFields: () => null,
       storeMediaFile: (params) => params['filename'] as string,
       addNotes: (params) => {
         addNotesPayload = params;
@@ -1321,9 +1426,7 @@ describe('syncToAnki — storeMediaFile failure is not swallowed', () => {
           headers: { 'content-type': 'application/json' },
         });
       },
-      addNotes: () => {
-        throw new Error('should not be reached');
-      },
+      addNotes: () => [7777],
     });
     const audioFetchImpl = vi.fn(
       async () => new Response(new Uint8Array([1, 2, 3])),
@@ -1395,5 +1498,43 @@ describe('syncToAnki — defaults', () => {
   it('defaults to model name "Duolingo Word" and URL ' + DEFAULT_URL, () => {
     expect(__test.DEFAULT_MODEL_NAME).toBe('Duolingo Word');
     expect(__test.DEFAULT_ANKI_URL).toBe(DEFAULT_URL);
+  });
+});
+
+describe('syncToAnki — chunked writes', () => {
+  it('writes new notes in the configured batch size and reports progress', async () => {
+    const notes: NoteData[] = ['a', 'b', 'c', 'd', 'e'].map((text) => ({
+      language: 'el',
+      lexeme: lex({ text }),
+      enrichment: enr({ text, lemma: text }),
+    }));
+    const batchSizes: number[] = [];
+    const progress: { current: number; total: number; message: string }[] = [];
+    const { fetchImpl } = mockAnki({
+      version: () => 6,
+      deckNames: () => ['Duolingo::Greek'],
+      modelNames: () => ['Duolingo Word'],
+      modelFieldNames: () => [...__test.NOTE_TYPE_FIELDS],
+      modelTemplates: () => currentTemplates(),
+      findNotes: () => [],
+      addNotes: (params) => {
+        const batch = params['notes'] as unknown[];
+        batchSizes.push(batch.length);
+        return batch.map((_, index) => index + 100);
+      },
+    });
+
+    const result = await syncToAnki(notes, {
+      deckName: 'Duolingo::Greek',
+      fetchImpl,
+      batchSize: 2,
+      onProgress: (current, total, message) => progress.push({ current, total, message }),
+    });
+
+    expect(batchSizes).toEqual([2, 2, 1]);
+    expect(result.added).toBe(5);
+    expect(progress.some((p) => p.message.includes('Created text batch 1'))).toBe(true);
+    expect(progress.at(-1)?.current).toBe(5);
+    expect(progress.at(-1)?.total).toBe(5);
   });
 });

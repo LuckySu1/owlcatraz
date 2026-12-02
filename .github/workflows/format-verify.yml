@@ -1,0 +1,68 @@
+name: Format and verify feature branch
+
+on:
+  push:
+    branches: [deepseek-anki, reliable-sync]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: format-verify-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  format-verify-package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: extension/.nvmrc
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Apply Prettier formatting
+        run: pnpm format
+
+      - name: Commit formatting changes
+        working-directory: .
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add extension
+          if ! git diff --cached --quiet; then
+            git commit -m "style: format resumable sync changes"
+            git push origin HEAD:$GITHUB_REF_NAME
+          fi
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm coverage
+      - run: pnpm build
+        env:
+          VERSION: 0.3.0
+          VERSION_NAME: 0.3.0-reliable-sync
+
+      - name: Package extension
+        run: |
+          (cd dist && zip -qr ../owlcatraz-reliable-sync.zip . -x '*.map')
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: owlcatraz-reliable-sync
+          path: extension/owlcatraz-reliable-sync.zip
+          if-no-files-found: error

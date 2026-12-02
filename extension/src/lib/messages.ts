@@ -5,6 +5,7 @@ export interface StartSyncMessage {
   type: 'startSync';
   settings: Settings;
   language: string;
+  refreshLexemes?: boolean;
 }
 
 export interface GetStatusMessage {
@@ -28,15 +29,25 @@ export interface SyncErrorMessage {
   error: string;
 }
 
+export interface SyncJobSnapshot {
+  id: string;
+  status: 'running' | 'complete' | 'failed';
+  language: string;
+  refreshLexemes?: boolean;
+  progress: SyncProgress | null;
+  error: string | null;
+  updatedAt: number;
+  result?: FullSyncResult;
+}
+
 export interface StatusMessage {
   type: 'status';
   loggedIn: boolean;
   userId: string | null;
   courseLanguage: string | null;
-  // Set when the JWT cookie was present but the profile fetch failed
-  // (expired session, network blip, etc.). Distinct from `loggedIn=false`
-  // which means "no cookie at all".
+  fromLanguage: string | null;
   error: string | null;
+  syncJob?: SyncJobSnapshot | null;
 }
 
 export type SWMessage = ProgressMessage | SyncResultMessage | SyncErrorMessage | StatusMessage;

@@ -36,14 +36,22 @@ const TOOL_NAME = 'record_enrichments';
 
 function llmToolResponse(enrichments: unknown[]): Response {
   return jsonResponse({
-    id: 'msg_test',
-    stop_reason: 'tool_use',
-    content: [
+    id: 'chatcmpl_test',
+    choices: [
       {
-        type: 'tool_use',
-        id: 'tu_test',
-        name: TOOL_NAME,
-        input: { enrichments },
+        index: 0,
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'call_test',
+              type: 'function',
+              function: { name: TOOL_NAME, arguments: JSON.stringify({ enrichments }) },
+            },
+          ],
+        },
       },
     ],
   });
@@ -61,7 +69,7 @@ interface RouteOptions {
     version?: number;
     failOn?: string;
   };
-  onAnthropic?: (init: RequestInit) => Response | Promise<Response>;
+  onDeepSeek?: (init: RequestInit) => Response | Promise<Response>;
   onAnki?: (action: string, params: Record<string, unknown>) => Response | Promise<Response>;
 }
 
@@ -69,11 +77,13 @@ interface RoutedFetch {
   fetchImpl: typeof fetch;
   callsByHost: Record<string, number>;
   ankiActions: string[];
+  ankiCalls: { action: string; params: Record<string, unknown> }[];
 }
 
 function routedFetch(opts: RouteOptions): RoutedFetch {
   const callsByHost: Record<string, number> = {};
   const ankiActions: string[] = [];
+  const ankiCalls: { action: string; params: Record<string, unknown> }[] = [];
 
   const lexemes = opts.lexemes ?? [];
   const profile = opts.profile ?? {
@@ -109,8 +119,8 @@ function routedFetch(opts: RouteOptions): RoutedFetch {
         return jsonResponse(profile);
       }
 
-      if (url.host === 'api.anthropic.com') {
-        if (opts.onAnthropic) return await opts.onAnthropic(init ?? {});
+      if (url.host === 'api.deepseek.com') {
+        if (opts.onDeepSeek) return await opts.onDeepSeek(init ?? {});
         return llmToolResponse(opts.llmEnrichments ?? []);
       }
 
@@ -120,6 +130,7 @@ function routedFetch(opts: RouteOptions): RoutedFetch {
           params: Record<string, unknown>;
         };
         ankiActions.push(body.action);
+        ankiCalls.push({ action: body.action, params: body.params });
         if (opts.onAnki) return await opts.onAnki(body.action, body.params);
         if (ankiOpts.failOn === body.action) {
           throw new Error(`mock: action "${body.action}" forced failure`);
@@ -145,7 +156,10 @@ function routedFetch(opts: RouteOptions): RoutedFetch {
               'Inflection',
               'Notes',
               'Audio',
+              ...(body.params['modelName'] === 'Owlcatraz French' ? ['AudioTTS'] : []),
             ]);
+          case 'modelFieldAdd':
+            return ankiOk(null);
           case 'createModel':
             return ankiOk(null);
           case 'storeMediaFile':
@@ -163,7 +177,7 @@ function routedFetch(opts: RouteOptions): RoutedFetch {
     },
   ) as unknown as typeof fetch;
 
-  return { fetchImpl, callsByHost, ankiActions };
+  return { fetchImpl, callsByHost, ankiActions, ankiCalls };
 }
 
 function lex(text: string, translations: string[] = []): Lexeme {
@@ -198,7 +212,7 @@ describe('runFullSync — happy path', () => {
 
     const events: SyncProgress[] = [];
     const result = await runFullSync({
-      apiKey: 'sk-ant-test',
+      apiKey: 'sk-test',
       deckName: 'Duolingo::Greek',
       skipAudio: true,
       language: 'el',
@@ -226,9 +240,9 @@ describe('runFullSync — happy path', () => {
     expect(result.enrichmentCount).toBe(3);
     expect(result.anki.added).toBe(3);
 
-    // Duolingo (profile + learned-lexemes) → 2, Anthropic → 1, Anki → many.
+    // Duolingo (profile + learned-lexemes) → 2, DeepSeek → 1, Anki → many.
     expect(callsByHost['www.duolingo.com']).toBe(2);
-    expect(callsByHost['api.anthropic.com']).toBe(1);
+    expect(callsByHost['api.deepseek.com']).toBe(1);
     expect(ankiActions).toContain('version');
     expect(ankiActions).toContain('addNotes');
   });
@@ -237,7 +251,7 @@ describe('runFullSync — happy path', () => {
     const { fetchImpl } = routedFetch({ lexemes: [lex('γεύμα', ['meal'])] });
     const events: SyncProgress[] = [];
     await runFullSync({
-      apiKey: 'sk-ant-test',
+      apiKey: 'sk-test',
       deckName: 'Duolingo::Greek',
       skipAudio: true,
       language: 'el',
@@ -252,12 +266,104 @@ describe('runFullSync — happy path', () => {
   });
 });
 
+describe('runFullSync — French → Chinese', () => {
+  it('runs the French course through DeepSeek and writes one Chinese-backed Anki card', async () => {
+    const { fetchImpl, callsByHost, ankiCalls } = routedFetch({
+      profile: { currentCourse: { learningLanguage: 'fr', fromLanguage: 'en' } },
+      lexemes: [lex('maison', ['house'])],
+      llmEnrichments: [
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子；住宅',
+        },
+      ],
+    });
+
+    const result = await runFullSync({
+      apiKey: 'sk-test',
+      deckName: 'Duolingo::French',
+      skipAudio: true,
+      language: 'fr',
+      cookies: makeCookies(JWT_FOR_42),
+      storage: memoryStorage(),
+      fetchImpl,
+    });
+
+    expect(result.course.learningLanguage).toBe('fr');
+    expect(result.lexemeCount).toBe(1);
+    expect(result.enrichmentCount).toBe(1);
+    expect(result.anki.added).toBe(1);
+    expect(callsByHost['api.deepseek.com']).toBe(1);
+
+    const createModel = ankiCalls.find((call) => call.action === 'createModel');
+    expect(createModel?.params['modelName']).toBe('Owlcatraz French');
+    const model = createModel?.params as { cardTemplates?: { Name: string }[] } | undefined;
+    expect(model?.cardTemplates).toHaveLength(1);
+    expect(model?.cardTemplates?.[0]?.Name).toBe('French → Chinese');
+
+    const addNotes = ankiCalls.find((call) => call.action === 'addNotes');
+    const added = addNotes?.params['notes'];
+    expect(Array.isArray(added)).toBe(true);
+    const note = (added as { modelName: string; fields: Record<string, string> }[])[0];
+    expect(note?.modelName).toBe('Owlcatraz French');
+    expect(note?.fields['TargetWithArticle']).toBe('une maison');
+    expect(note?.fields['English']).toBe('房子；住宅');
+  });
+});
+
+it('reuses the completed Duolingo snapshot and enrichment cache on subsequent syncs', async () => {
+  const { fetchImpl, callsByHost } = routedFetch({
+    profile: { currentCourse: { learningLanguage: 'fr', fromLanguage: 'en' } },
+    lexemes: [lex('maison', ['house'])],
+    llmEnrichments: [
+      {
+        text: 'maison',
+        pos: 'noun',
+        gender: 'f',
+        number: 'singular',
+        article: 'une',
+        lemma: 'maison',
+        inflection: null,
+        notes: null,
+        meaningZh: '房子',
+      },
+    ],
+  });
+  const storage = memoryStorage();
+  const config = {
+    apiKey: 'sk-test',
+    deckName: 'Duolingo::French',
+    skipAudio: true,
+    language: 'fr',
+    cookies: makeCookies(JWT_FOR_42),
+    storage,
+    fetchImpl,
+  };
+
+  await runFullSync(config);
+  expect(callsByHost['www.duolingo.com']).toBe(2);
+  expect(callsByHost['api.deepseek.com']).toBe(1);
+
+  await runFullSync(config);
+  // A repeat sync checks the account profile, but does not download the
+  // learned-word pages or call DeepSeek again when both caches are present.
+  expect(callsByHost['www.duolingo.com']).toBe(3);
+  expect(callsByHost['api.deepseek.com']).toBe(1);
+});
+
 describe('runFullSync — auth errors', () => {
   it('throws "Log in to Duolingo" when no JWT cookie is present', async () => {
     const { fetchImpl } = routedFetch({});
     await expect(
       runFullSync({
-        apiKey: 'sk-ant-test',
+        apiKey: 'sk-test',
         deckName: 'Duolingo::Greek',
         skipAudio: true,
         language: 'el',
@@ -278,7 +384,7 @@ describe('runFullSync — wrong course', () => {
     });
     await expect(
       runFullSync({
-        apiKey: 'sk-ant-test',
+        apiKey: 'sk-test',
         deckName: 'Duolingo::Greek',
         skipAudio: true,
         language: 'el',
@@ -290,15 +396,15 @@ describe('runFullSync — wrong course', () => {
   });
 });
 
-describe('runFullSync — Anthropic error', () => {
-  it('propagates a 401 from api.anthropic.com', async () => {
+describe('runFullSync — DeepSeek error', () => {
+  it('propagates a 401 from api.deepseek.com', async () => {
     const { fetchImpl } = routedFetch({
       lexemes: [lex('γράφω', ['I write'])],
-      onAnthropic: () => new Response('invalid api key', { status: 401 }),
+      onDeepSeek: () => new Response('invalid api key', { status: 401 }),
     });
     await expect(
       runFullSync({
-        apiKey: 'sk-ant-bad',
+        apiKey: 'sk-bad',
         deckName: 'Duolingo::Greek',
         skipAudio: true,
         language: 'el',
@@ -318,7 +424,7 @@ describe('runFullSync — AnkiConnect down', () => {
     });
     await expect(
       runFullSync({
-        apiKey: 'sk-ant-test',
+        apiKey: 'sk-test',
         deckName: 'Duolingo::Greek',
         skipAudio: true,
         language: 'el',

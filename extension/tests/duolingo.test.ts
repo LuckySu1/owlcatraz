@@ -284,6 +284,25 @@ describe('fetchLearnedLexemes', () => {
     }
   });
 
+  it('resumes from a supplied cursor and invokes the page checkpoint callback', async () => {
+    const { fetchImpl, calls } = fixtureFetch();
+    const savedCursors: number[] = [];
+    const all: unknown[] = [];
+    for await (const lexeme of fetchLearnedLexemes(COURSE, 'tok', PROGRESSED, {
+      fetchImpl,
+      startIndex: 50,
+      onPage: (_page, requestedStartIndex) => {
+        savedCursors.push(requestedStartIndex);
+      },
+    })) {
+      all.push(lexeme);
+    }
+    expect(all.length).toBeGreaterThan(0);
+    expect(calls).toHaveLength(1);
+    expect(new URL(calls[0]![0]).searchParams.get('startIndex')).toBe('50');
+    expect(savedCursors).toEqual([50]);
+  });
+
   it('honors a non-default sortBy option', async () => {
     const { fetchImpl, calls } = fixtureFetch();
     await fetchAllLearnedLexemes(COURSE, 'tok', PROGRESSED, {

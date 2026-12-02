@@ -11,12 +11,12 @@ please first verify it still reproduces against the current `main` branch.
 The kinds of things this policy covers:
 
 - The extension exfiltrating data the user did not consent to send (e.g.
-  leaking the Anthropic API key, JWT cookie, or vocabulary list to a
+  leaking the DeepSeek API key, JWT cookie, or vocabulary list to a
   third party).
 - Excessive permissions in the manifest (capabilities granted that the
   extension does not need to function).
 - Cross-site-scripting or HTML-injection vulnerabilities in the popup UI
-  via untrusted Duolingo, Anthropic, or AnkiConnect response payloads.
+  via untrusted Duolingo, DeepSeek, or AnkiConnect response payloads.
 - Vulnerabilities in build-time or runtime dependencies that affect
   end-users of the extension.
 
@@ -54,7 +54,7 @@ acknowledged and triaged within a day or two.
 
 - Reports that the extension reads Duolingo data: that's its documented
   purpose, using the signed-in user's own session.
-- Reports that the extension calls the Anthropic API: that's its
+- Reports that the extension calls the DeepSeek API: that's its
   documented purpose, using the user-supplied API key.
 - Reports that AnkiConnect runs on `127.0.0.1:8765` without
   authentication: that's an AnkiConnect property, not an Owlcatraz one.
