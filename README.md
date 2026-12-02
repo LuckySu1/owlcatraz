@@ -322,3 +322,5 @@ In rough priority order:
 The CI workflow runs on pull requests targeting `main` and on pushes to
 `main` or the `deepseek-anki` feature branch. It checks TypeScript,
 lint, formatting, test coverage, and the production extension build.
+Successful CI runs also publish a versioned preview ZIP as a workflow
+artifact, available from the corresponding GitHub Actions run.
