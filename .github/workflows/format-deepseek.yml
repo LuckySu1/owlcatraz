@@ -1,0 +1,64 @@
+name: Format DeepSeek implementation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: deepseek-anki
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: extension/.nvmrc
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+
+      - name: Install project dependencies
+        working-directory: extension
+        run: pnpm install --frozen-lockfile
+
+      - name: Format only the files reported by CI
+        working-directory: extension
+        run: |
+          pnpm exec prettier --write \
+            src/lib/anki.ts \
+            src/lib/enrich.ts \
+            src/lib/settings.ts \
+            tests/anki.test.ts \
+            tests/enrich.test.ts \
+            tests/sync.test.ts
+
+      - name: Commit formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f .github/workflows/format-deepseek.yml
+          git add extension/src/lib/anki.ts \
+            extension/src/lib/enrich.ts \
+            extension/src/lib/settings.ts \
+            extension/tests/anki.test.ts \
+            extension/tests/enrich.test.ts \
+            extension/tests/sync.test.ts \
+            .github/workflows/format-deepseek.yml
+          if git diff --cached --quiet; then
+            echo "No formatting changes were produced."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "style: format DeepSeek implementation"
+          git push origin HEAD:deepseek-anki
