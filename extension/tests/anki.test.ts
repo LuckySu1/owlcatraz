@@ -1461,7 +1461,6 @@ describe('syncToAnki — defaults', () => {
   });
 });
 
-
 describe('syncToAnki — chunked writes', () => {
   it('writes new notes in the configured batch size and reports progress', async () => {
     const notes: NoteData[] = ['a', 'b', 'c', 'd', 'e'].map((text) => ({

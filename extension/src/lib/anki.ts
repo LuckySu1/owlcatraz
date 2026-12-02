@@ -585,29 +585,46 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
   for (const u of toUpdate) {
     const existingAudio = u.existing.fields['Audio'] ?? '';
     try {
-      const audioField = existingAudio !== ''
-        ? existingAudio
-        : await maybeStoreAudio(u.note, options, invokeOpts, result);
+      const audioField =
+        existingAudio !== ''
+          ? existingAudio
+          : await maybeStoreAudio(u.note, options, invokeOpts, result);
       const { fields } = buildFields(u.note, audioField);
       const nextTagList = nextTags(u.existing.tags, u.note.language);
       const fieldsChanged = !fieldsEqual(fields, u.existing.fields);
       if (fieldsChanged) {
-        await ankiInvoke('updateNoteFields', { note: { id: u.existing.noteId, fields } }, invokeOpts);
+        await ankiInvoke(
+          'updateNoteFields',
+          { note: { id: u.existing.noteId, fields } },
+          invokeOpts,
+        );
         result.updated += 1;
       } else {
         result.skipped += 1;
       }
-      await ankiInvoke('updateNoteTags', { note: u.existing.noteId, tags: nextTagList }, invokeOpts);
+      await ankiInvoke(
+        'updateNoteTags',
+        { note: u.existing.noteId, tags: nextTagList },
+        invokeOpts,
+      );
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       result.failed.push({ lemmaKey: u.lemmaKey, reason: `update failed: ${reason}` });
     }
     processed += 1;
-    options.onProgress?.(processed, notes.length, `Checked/updated existing notes: ${String(processed)} / ${String(notes.length)}.`);
+    options.onProgress?.(
+      processed,
+      notes.length,
+      `Checked/updated existing notes: ${String(processed)} / ${String(notes.length)}.`,
+    );
   }
 
   if (toAddInputs.length === 0) {
-    options.onProgress?.(notes.length, notes.length, `Finished: ${String(result.added)} added, ${String(result.skipped)} skipped.`);
+    options.onProgress?.(
+      notes.length,
+      notes.length,
+      `Finished: ${String(result.added)} added, ${String(result.skipped)} skipped.`,
+    );
     return result;
   }
 
@@ -625,7 +642,11 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
       const audioField = await maybeStoreAudio(candidate.note, options, invokeOpts, result);
       const { fields } = buildFields(candidate.note, audioField);
       built.push({ lemmaKey: candidate.lemmaKey, fields, language: candidate.note.language });
-      options.onProgress?.(processed, notes.length, `Preparing audio and note data: ${String(offset + i + 1)} / ${String(toAddInputs.length)} new notes.`);
+      options.onProgress?.(
+        processed,
+        notes.length,
+        `Preparing audio and note data: ${String(offset + i + 1)} / ${String(toAddInputs.length)} new notes.`,
+      );
     }
     if (built.length === 0) continue;
 
@@ -651,7 +672,11 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const dupMatches = msg.match(/cannot create note because it is a duplicate/g);
-      if (msg.includes('"addNotes"') && dupMatches !== null && dupMatches.length === ankiNotes.length) {
+      if (
+        msg.includes('"addNotes"') &&
+        dupMatches !== null &&
+        dupMatches.length === ankiNotes.length
+      ) {
         ids = new Array<number | null>(ankiNotes.length).fill(null);
       } else {
         // Earlier chunks remain committed; retry preflights them and continues
@@ -660,7 +685,9 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
       }
     }
     if (!Array.isArray(ids) || ids.length !== built.length) {
-      throw new Error(`AnkiConnect addNotes returned ${String(Array.isArray(ids) ? ids.length : 'non-array')} entries; expected ${String(built.length)}`);
+      throw new Error(
+        `AnkiConnect addNotes returned ${String(Array.isArray(ids) ? ids.length : 'non-array')} entries; expected ${String(built.length)}`,
+      );
     }
 
     for (let i = 0; i < ids.length; i += 1) {
@@ -676,7 +703,10 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
       if (Array.isArray(found) && found.length >= 1) {
         result.skipped += 1;
       } else {
-        result.failed.push({ lemmaKey: b.lemmaKey, reason: 'addNotes returned null but no existing note found' });
+        result.failed.push({
+          lemmaKey: b.lemmaKey,
+          reason: 'addNotes returned null but no existing note found',
+        });
       }
     }
 

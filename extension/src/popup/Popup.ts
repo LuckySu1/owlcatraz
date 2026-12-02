@@ -166,7 +166,8 @@ function renderSyncControls(state: State, again = false): string {
       : snapshot.kind === 'partial'
         ? `Interrupted fetch checkpoint: ${String(snapshot.count)} words saved${snapshot.total === null ? '' : ` / ${String(snapshot.total)}`}. Sync resumes from the last saved page.`
         : 'First sync fetches the Duolingo word list and saves each completed page locally.';
-  const refreshLabel = snapshot.kind === 'partial' ? 'Restart full fetch' : 'Refresh words from Duolingo';
+  const refreshLabel =
+    snapshot.kind === 'partial' ? 'Restart full fetch' : 'Refresh words from Duolingo';
   const refreshButton =
     snapshot.kind === 'none'
       ? ''

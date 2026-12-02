@@ -335,5 +335,10 @@ export async function runFullSync(config: SyncConfig): Promise<FullSyncResult> {
     },
   });
 
-  return { course, lexemeCount: lexemes.length, enrichmentCount: enrichments.length, anki: ankiResult };
+  return {
+    course,
+    lexemeCount: lexemes.length,
+    enrichmentCount: enrichments.length,
+    anki: ankiResult,
+  };
 }

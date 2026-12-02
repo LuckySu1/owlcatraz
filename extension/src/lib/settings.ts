@@ -102,7 +102,8 @@ export function validateApiKey(key: string): ApiKeyValidation {
   if (!key.startsWith('sk-')) {
     return {
       ok: true,
-      warning: 'DeepSeek API keys usually start with “sk-”. Check that the key was copied correctly.',
+      warning:
+        'DeepSeek API keys usually start with “sk-”. Check that the key was copied correctly.',
     };
   }
   return { ok: true };
