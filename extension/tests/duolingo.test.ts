@@ -291,7 +291,9 @@ describe('fetchLearnedLexemes', () => {
     for await (const lexeme of fetchLearnedLexemes(COURSE, 'tok', PROGRESSED, {
       fetchImpl,
       startIndex: 50,
-      onPage: (_page, requestedStartIndex) => savedCursors.push(requestedStartIndex),
+      onPage: (_page, requestedStartIndex) => {
+        savedCursors.push(requestedStartIndex);
+      },
     })) {
       all.push(lexeme);
     }
