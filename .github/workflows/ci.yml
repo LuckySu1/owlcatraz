@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, deepseek-anki]
   pull_request:
     branches: [main]
 
@@ -122,7 +122,7 @@ jobs:
 
       # Always publish a downloadable artifact: on PRs it's the preview build to
       # load-unpacked for manual testing; on main it's the release candidate.
-      # `path` is relative to the workspace root, not the job working-directory.
+      # `path` is relative to the workspace root, not the job's working-directory.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.zip.outputs.name }}
