@@ -546,7 +546,19 @@ describe('enrichLexemes — French → Chinese', () => {
     });
     const requestBody = requestBodies[0];
     if (requestBody === undefined) throw new Error('DeepSeek fetch was not called');
-    const body = requestBody as unknown as { thinking?: { type?: string }; tool_choice?: unknown; tools?: { function?: { parameters?: { properties?: { enrichments?: { items?: { required?: string[] } } } } }[] }; };
+    const body = requestBody as unknown as {
+      thinking?: { type?: string };
+      tool_choice?: unknown;
+      tools?: Array<{
+        function?: {
+          parameters?: {
+            properties?: {
+              enrichments?: { items?: { required?: string[] } };
+            };
+          };
+        };
+      }>;
+    };
     expect(body.thinking).toEqual({ type: 'disabled' });
     expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'record_enrichments' } });
     expect(body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required)
