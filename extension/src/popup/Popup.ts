@@ -35,7 +35,7 @@ type View =
   | { kind: 'ready'; userId: string; language: string }
   | { kind: 'syncing'; progress: SyncProgress | null }
   | { kind: 'done'; result: FullSyncResult }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; canRetry?: boolean };
 
 interface State {
   view: View;
@@ -89,11 +89,20 @@ function renderStats(result: FullSyncResult): string {
 // weighted by how long each step typically takes — enrichment (LLM round-trips)
 // dominates, so it owns the largest slice. The slices sum to 1.
 const STEP_RANGES: Record<SyncStep, [number, number]> = {
-  auth: [0, 0.04],
-  profile: [0.04, 0.08],
-  'fetch-lexemes': [0.08, 0.3],
-  enrich: [0.3, 0.9],
-  'sync-anki': [0.9, 1],
+  auth: [0, 0.03],
+  profile: [0.03, 0.06],
+  'fetch-lexemes': [0.06, 0.22],
+  enrich: [0.22, 0.62],
+  'sync-anki': [0.62, 0.88],
+  audio: [0.88, 1],
+};
+const STEP_LABELS: Record<SyncStep, string> = {
+  auth: '验证 Duolingo 登录',
+  profile: '读取课程信息',
+  'fetch-lexemes': '获取并缓存已学单词',
+  enrich: 'DeepSeek 生成释义和语法信息',
+  'sync-anki': '创建 Anki 文字卡片',
+  audio: '后台补全多邻国原音',
 };
 
 // Resolve a progress event to an overall completion fraction in [0, 1], or
@@ -128,7 +137,7 @@ function renderProgress(progress: SyncProgress | null): string {
       : progress.current !== undefined
         ? ` (${String(progress.current)})`
         : '';
-  return `${renderProgressBar(computeProgressFraction(progress))}<div class="row">${escapeHTML(progress.message)}${escapeHTML(counter)}</div>`;
+  return `${renderProgressBar(computeProgressFraction(progress))}<div class="row"><strong>${escapeHTML(STEP_LABELS[progress.step])}</strong></div><div class="row">${escapeHTML(progress.message)}${escapeHTML(counter)}</div>`;
 }
 
 function renderDeckNameField(state: State): string {
@@ -200,7 +209,7 @@ function renderSettingsPanel(state: State): string {
       </select>
       <label style="display:flex; align-items:center; gap:6px; margin-top:8px;">
         <input id="skip-audio" type="checkbox" ${skipChecked} />
-        <span>Skip audio</span>
+        <span>Skip Duolingo original audio (TTS field is kept separately)</span>
       </label>
       <div class="row" style="margin-top:12px;">
         <button class="primary" id="save-settings">Save</button>
@@ -256,7 +265,10 @@ function renderView(state: State): string {
     case 'error':
       return `
         <div class="error">${escapeHTML(view.message)}</div>
-        <div class="row" style="margin-top:8px;"><button class="primary" id="try-again">Try again</button></div>`;
+        <div class="row" style="margin-top:8px;">
+          ${view.canRetry ? '<button class="primary" id="retry-sync">Resume sync</button>' : ''}
+          <button class="link" id="try-again">Refresh status</button>
+        </div>`;
   }
 }
 
@@ -309,6 +321,8 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     if (refreshWordsAgain) refreshWordsAgain.addEventListener('click', () => void startSync(true));
     const tryAgain = target?.querySelector<HTMLButtonElement>('#try-again');
     if (tryAgain) tryAgain.addEventListener('click', () => void refreshStatus());
+    const retrySync = target?.querySelector<HTMLButtonElement>('#retry-sync');
+    if (retrySync) retrySync.addEventListener('click', () => void startSync(false));
     const openSettings = target?.querySelector<HTMLButtonElement>('#open-settings');
     if (openSettings)
       openSettings.addEventListener('click', () => {
@@ -389,7 +403,19 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
       }
       state.status = status;
       await refreshSnapshotStatus();
-      state.view = deriveViewFromStatus(status, state.settings);
+      if (status.syncJob?.status === 'running') {
+        state.view = { kind: 'syncing', progress: status.syncJob.progress };
+      } else if (status.syncJob?.status === 'failed') {
+        state.view = {
+          kind: 'error',
+          message: status.syncJob.error ?? 'The previous sync stopped. Cached data and notes already written to Anki are preserved; resume to continue.',
+          canRetry: true,
+        };
+      } else if (status.syncJob?.status === 'complete' && status.syncJob.result) {
+        state.view = { kind: 'done', result: status.syncJob.result };
+      } else {
+        state.view = deriveViewFromStatus(status, state.settings);
+      }
       rerender();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -435,6 +461,7 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     rerender();
     let ack: StartSyncAck | undefined;
     try {
+      await saveSettings(storage, state.settings);
       ack = await chrome.runtime.sendMessage<PopupMessage, StartSyncAck | undefined>({
         type: 'startSync',
         settings: state.settings,
@@ -453,7 +480,7 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     if (ack === undefined || !ack.accepted) {
       state.view = {
         kind: 'error',
-        message: 'A sync is already in progress. Wait for it to finish or reopen the popup.',
+        message: 'A background sync job is already active. Reopen the popup to see its persisted progress.',
       };
       rerender();
     }
@@ -472,7 +499,7 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
       rerender();
       void refreshSnapshotStatus().then(rerender);
     } else if (msg.type === 'syncError') {
-      state.view = { kind: 'error', message: msg.error };
+      state.view = { kind: 'error', message: msg.error, canRetry: true };
       rerender();
       void refreshSnapshotStatus().then(rerender);
     }

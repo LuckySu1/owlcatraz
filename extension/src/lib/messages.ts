@@ -29,6 +29,17 @@ export interface SyncErrorMessage {
   error: string;
 }
 
+export interface SyncJobSnapshot {
+  id: string;
+  status: 'running' | 'complete' | 'failed';
+  language: string;
+  refreshLexemes?: boolean;
+  progress: SyncProgress | null;
+  error: string | null;
+  updatedAt: number;
+  result?: FullSyncResult;
+}
+
 export interface StatusMessage {
   type: 'status';
   loggedIn: boolean;
@@ -36,6 +47,7 @@ export interface StatusMessage {
   courseLanguage: string | null;
   fromLanguage: string | null;
   error: string | null;
+  syncJob?: SyncJobSnapshot | null;
 }
 
 export type SWMessage = ProgressMessage | SyncResultMessage | SyncErrorMessage | StatusMessage;

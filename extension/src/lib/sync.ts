@@ -27,7 +27,7 @@ export function extractCurrentCourse(profile: unknown): CurrentCourse | null {
   return { learningLanguage: learning, fromLanguage: from };
 }
 
-export type SyncStep = 'auth' | 'profile' | 'fetch-lexemes' | 'enrich' | 'sync-anki';
+export type SyncStep = 'auth' | 'profile' | 'fetch-lexemes' | 'enrich' | 'sync-anki' | 'audio';
 
 export interface SyncProgress {
   step: SyncStep;
@@ -281,64 +281,110 @@ export async function runFullSync(config: SyncConfig): Promise<FullSyncResult> {
     }
   }
 
-  const inputs: EnrichmentInput[] = lexemes.map((lexeme) => ({
-    lexeme,
-    morphology: languageModule.inferMorphology(lexeme),
-  }));
-  emit(config, {
-    step: 'enrich',
-    total: inputs.length,
-    message: `Enriching ${String(inputs.length)} words with grammatical metadata…`,
-  });
-  const enrichments = await enrichLexemes(inputs, {
-    apiKey: config.apiKey,
-    languageModule,
-    storage: config.storage,
-    fetchImpl: config.fetchImpl,
-    onProgress: (enriched, total) => {
-      emit(config, {
-        step: 'enrich',
-        current: enriched,
-        total,
-        message: 'Enriching words via the LLM…',
-      });
-    },
-  });
+  const allNotes: NoteData[] = [];
+  const aggregate: SyncResult = { added: 0, skipped: 0, updated: 0, audioStored: 0, audioFailed: 0, failed: [] };
+  const enrichmentBatchSize = 100;
+  const ankiFetch = config.ankiFetchImpl ?? config.fetchImpl;
+  const audioFetch = config.audioFetchImpl ?? config.fetchImpl;
 
-  const notes: NoteData[] = lexemes.map((lexeme, i) => {
-    const enrichment = enrichments[i];
-    if (enrichment === undefined) {
-      throw new Error(
-        `runFullSync: missing enrichment for lexeme index ${String(i)} ("${lexeme.text}")`,
-      );
-    }
-    return { lexeme, enrichment, language: course.learningLanguage };
-  });
+  if (lexemes.length === 0) {
+    await syncToAnki([], {
+      deckName: config.deckName,
+      ...(config.language === 'fr' ? { modelName: 'Owlcatraz French' } : {}),
+      fetchImpl: ankiFetch,
+      skipAudio: true,
+      batchSize: config.ankiBatchSize ?? 50,
+    });
+  }
+
+  for (let offset = 0; offset < lexemes.length; offset += enrichmentBatchSize) {
+    const batch = lexemes.slice(offset, offset + enrichmentBatchSize);
+    const inputs: EnrichmentInput[] = batch.map((lexeme) => ({
+      lexeme,
+      morphology: languageModule.inferMorphology(lexeme),
+    }));
+    emit(config, {
+      step: 'enrich',
+      current: offset,
+      total: lexemes.length,
+      message: `Preparing DeepSeek batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}…`,
+    });
+    const enrichments = await enrichLexemes(inputs, {
+      apiKey: config.apiKey,
+      languageModule,
+      storage: config.storage,
+      fetchImpl: config.fetchImpl,
+      onProgress: (enriched, pendingTotal) => emit(config, {
+        step: 'enrich',
+        current: offset + Math.min(enriched, pendingTotal),
+        total: lexemes.length,
+        message: `DeepSeek batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}: ${String(enriched)} / ${String(pendingTotal)} uncached words processed.`,
+      }),
+    });
+    const batchNotes: NoteData[] = batch.map((lexeme, index) => {
+      const enrichment = enrichments[index];
+      if (!enrichment) {
+        throw new Error(`runFullSync: missing enrichment for "${lexeme.text}" at index ${String(offset + index)}`);
+      }
+      return { lexeme, enrichment, language: course.learningLanguage };
+    });
+    allNotes.push(...batchNotes);
+    emit(config, {
+      step: 'enrich',
+      current: offset + batchNotes.length,
+      total: lexemes.length,
+      message: `DeepSeek batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)} cached.`,
+    });
+
+    const textResult = await syncToAnki(batchNotes, {
+      deckName: config.deckName,
+      ...(config.language === 'fr' ? { modelName: 'Owlcatraz French' } : {}),
+      fetchImpl: ankiFetch,
+      audioFetchImpl: audioFetch,
+      skipAudio: true,
+      deferAudio: true,
+      batchSize: config.ankiBatchSize ?? 50,
+      onProgress: (current, total, message) => emit(config, {
+        step: 'sync-anki',
+        current: offset + Math.min(current, total),
+        total: lexemes.length,
+        message: `Text batch ${String(Math.floor(offset / enrichmentBatchSize) + 1)}: ${message}`,
+      }),
+    });
+    aggregate.added += textResult.added;
+    aggregate.updated += textResult.updated;
+    aggregate.skipped += textResult.skipped;
+    aggregate.failed.push(...textResult.failed);
+  }
+
+  if (!config.skipAudio && allNotes.length > 0) {
+    const audioResult = await syncToAnki(allNotes, {
+      deckName: config.deckName,
+      ...(config.language === 'fr' ? { modelName: 'Owlcatraz French' } : {}),
+      fetchImpl: ankiFetch,
+      audioFetchImpl: audioFetch,
+      skipAudio: false,
+      audioConcurrency: 3,
+      batchSize: config.ankiBatchSize ?? 50,
+      onProgress: () => {},
+      onAudioProgress: (current, total, message) =>
+        emit(config, { step: 'audio', current, total, message }),
+    });
+    aggregate.audioStored += audioResult.audioStored;
+    aggregate.audioFailed += audioResult.audioFailed;
+    aggregate.failed.push(...audioResult.failed);
+  }
 
   emit(config, {
     step: 'sync-anki',
-    current: 0,
-    total: notes.length,
-    message: `Preparing ${String(notes.length)} notes for Anki…`,
+    current: lexemes.length,
+    total: lexemes.length,
+    message: `Text sync finished: ${String(aggregate.added)} added, ${String(aggregate.updated)} updated, ${String(aggregate.skipped)} current.`,
   });
-  const ankiFetch = config.ankiFetchImpl ?? config.fetchImpl;
-  const audioFetch = config.audioFetchImpl ?? config.fetchImpl;
-  const ankiResult = await syncToAnki(notes, {
-    deckName: config.deckName,
-    ...(config.language === 'fr' ? { modelName: 'Owlcatraz French' } : {}),
-    fetchImpl: ankiFetch,
-    audioFetchImpl: audioFetch,
-    skipAudio: config.skipAudio,
-    batchSize: config.ankiBatchSize ?? 50,
-    onProgress: (currentCount, total, message) => {
-      emit(config, { step: 'sync-anki', current: currentCount, total, message });
-    },
-  });
-
   return {
     course,
     lexemeCount: lexemes.length,
-    enrichmentCount: enrichments.length,
-    anki: ankiResult,
+    enrichmentCount: allNotes.length,
+    anki: aggregate,
   };
 }

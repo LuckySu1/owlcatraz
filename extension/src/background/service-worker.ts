@@ -1,8 +1,9 @@
 import { chromeStorageAdapter } from '../lib/enrich';
+import { loadSettings } from '../lib/settings';
 import { decodeUserIdFromJwt, fetchUserProfile, readJwtCookie } from '../lib/duolingo';
 import { extractCurrentCourse, runFullSync, type SyncProgress } from '../lib/sync';
 import { resolveDeckName } from '../lib/lang/registry';
-import type { PopupMessage, StartSyncAck, StartSyncMessage, StatusMessage } from '../lib/messages';
+import type { PopupMessage, StartSyncAck, StartSyncMessage, StatusMessage, SyncJobSnapshot } from '../lib/messages';
 
 // Duolingo's API rejects POSTs whose Origin header is `chrome-extension://…`
 // with a bare 403. Stripping the Origin header on duolingo.com requests
@@ -71,77 +72,153 @@ function postToPopup(message: object): void {
   chrome.runtime.sendMessage(message).catch(() => {});
 }
 
-// Module-level guard: only one runFullSync may be active at a time. A second
-// startSync click while one is in flight returns {accepted: false} so the
-// popup can surface the conflict instead of silently launching a parallel run.
+const JOB_STORAGE_KEY = 'owlcatraz:sync-job:v1';
+const RESUME_ALARM_NAME = 'owlcatraz-resume-sync';
 let syncInFlight = false;
+let resumeCheckInFlight = false;
 
-function dispatchStartSync(msg: StartSyncMessage): StartSyncAck {
-  if (syncInFlight) return { accepted: false };
+async function readPersistedJob(): Promise<SyncJobSnapshot | null> {
+  const stored = await chrome.storage.local.get(JOB_STORAGE_KEY);
+  const job = stored[JOB_STORAGE_KEY] as SyncJobSnapshot | undefined;
+  if (!job || typeof job !== 'object' || typeof job.id !== 'string' ||
+      !['running', 'complete', 'failed'].includes(job.status)) return null;
+  return job;
+}
+
+async function writePersistedJob(job: SyncJobSnapshot): Promise<void> {
+  await chrome.storage.local.set({ [JOB_STORAGE_KEY]: job });
+}
+
+function userFacingError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/HTTP 401/.test(message)) return 'DeepSeek API Key 无效（HTTP 401）。请检查 API Key 后重试。';
+  if (/HTTP 402/.test(message)) return 'DeepSeek API 余额不足（HTTP 402）。请检查账户余额。';
+  if (/HTTP 429/.test(message)) return '请求频率受限（HTTP 429）。请稍后重试；已缓存内容和已写入卡片会保留。';
+  if (/AnkiConnect request|AnkiConnect HTTP/.test(message)) return `AnkiConnect 连接失败：${message}。请检查 Anki 和 AnkiConnect。`;
+  if (/Not logged in/.test(message)) return 'Duolingo 登录状态已失效，请重新登录。';
+  return message;
+}
+
+async function runPersistedJob(
+  job: SyncJobSnapshot,
+  settings: import('../lib/settings').Settings,
+  resumed: boolean,
+): Promise<void> {
+  if (syncInFlight) return;
   syncInFlight = true;
-  // Mirror every progress event to the SW console so the pipeline stays
-  // observable when the popup is closed. Low volume — one line per step
-  // transition (fetch-lexemes ticks every 50 words), not per lexeme — matching
-  // the codebase's "one breadcrumb per meaningful event" logging style.
-  const onProgress = (progress: SyncProgress): void => {
-    const counter =
-      progress.current !== undefined
-        ? progress.total !== undefined
-          ? ` (${String(progress.current)}/${String(progress.total)})`
-          : ` (${String(progress.current)})`
-        : '';
-    console.info(`owlcatraz: [${progress.step}] ${progress.message}${counter}`);
-    postToPopup({ type: 'progress', progress });
+  let latest = job;
+  let persistence = Promise.resolve();
+  try {
+    await chrome.alarms.create(RESUME_ALARM_NAME, { periodInMinutes: 0.5 });
+    await writePersistedJob(latest);
+    const onProgress = (progress: SyncProgress): void => {
+      latest = { ...latest, status: 'running', progress, updatedAt: Date.now() };
+      persistence = persistence.then(() => writePersistedJob(latest));
+      console.info(`owlcatraz: [${progress.step}] ${progress.message}`);
+      postToPopup({ type: 'progress', progress });
+    };
+    const deckName = resolveDeckName(settings.deckNames, job.language);
+    const result = await runFullSync({
+      apiKey: settings.apiKey,
+      deckName,
+      skipAudio: settings.skipAudio,
+      language: job.language,
+      refreshLexemes: resumed ? false : job.refreshLexemes === true,
+      ankiBatchSize: settings.ankiBatchSize,
+      cookies: chrome.cookies,
+      storage: chromeStorageAdapter(),
+      fetchImpl: fetch.bind(globalThis),
+      onProgress,
+    });
+    await persistence;
+    latest = {
+      ...latest,
+      status: 'complete',
+      progress: { step: 'audio', current: 1, total: 1, message: '同步完成。' },
+      result,
+      error: null,
+      updatedAt: Date.now(),
+    };
+    await writePersistedJob(latest);
+    await chrome.alarms.clear(RESUME_ALARM_NAME);
+    console.info('owlcatraz: sync completed', result.anki);
+    postToPopup({ type: 'syncResult', result });
+  } catch (error) {
+    await persistence.catch(() => {});
+    const message = userFacingError(error);
+    latest = { ...latest, status: 'failed', error: message, updatedAt: Date.now() };
+    await writePersistedJob(latest).catch(() => {});
+    await chrome.alarms.clear(RESUME_ALARM_NAME);
+    console.error('owlcatraz: sync failed', error);
+    postToPopup({ type: 'syncError', error: message });
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+async function dispatchStartSync(message: StartSyncMessage): Promise<StartSyncAck> {
+  if (syncInFlight) return { accepted: false };
+  const previous = await readPersistedJob();
+  if (previous?.status === 'running') return { accepted: false };
+  await chrome.storage.local.set({
+    'settings:apiKey': message.settings.apiKey,
+    'settings:decks': message.settings.deckNames,
+    'settings:skipAudio': message.settings.skipAudio,
+    'settings:ankiBatchSize': message.settings.ankiBatchSize,
+  });
+  const now = Date.now();
+  const job: SyncJobSnapshot = {
+    id: `${String(now)}-${message.language}`,
+    status: 'running',
+    language: message.language,
+    refreshLexemes: message.refreshLexemes === true,
+    progress: null,
+    error: null,
+    updatedAt: now,
   };
-  void (async () => {
-    const deckName = resolveDeckName(msg.settings.deckNames, msg.language);
-    console.info(`owlcatraz: sync started — language=${msg.language}, deck="${deckName}"`);
-    try {
-      const result = await runFullSync({
-        apiKey: msg.settings.apiKey,
-        deckName,
-        skipAudio: msg.settings.skipAudio,
-        language: msg.language,
-        refreshLexemes: msg.refreshLexemes === true,
-        ankiBatchSize: msg.settings.ankiBatchSize,
-        cookies: chrome.cookies,
-        storage: chromeStorageAdapter(),
-        fetchImpl: fetch.bind(globalThis),
-        onProgress,
-      });
-      const a = result.anki;
-      console.info(
-        `owlcatraz: sync complete — fetched=${String(result.lexemeCount)}, ` +
-          `enriched=${String(result.enrichmentCount)}, added=${String(a.added)}, ` +
-          `updated=${String(a.updated)}, skipped=${String(a.skipped)}, ` +
-          `audioStored=${String(a.audioStored)}, audioFailed=${String(a.audioFailed)}, ` +
-          `failed=${String(a.failed.length)}`,
-      );
-      // Surface the per-note failure reasons (LemmaKey + reason) so a partial
-      // failure is diagnosable from the console without re-running.
-      if (a.failed.length > 0) console.warn('owlcatraz: failed notes', a.failed);
-      postToPopup({ type: 'syncResult', result });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      // Log the full error (stack included) for diagnosis; the popup only
-      // receives the message string.
-      console.error('owlcatraz: sync failed —', err);
-      postToPopup({ type: 'syncError', error: message });
-    } finally {
-      syncInFlight = false;
-    }
-  })();
+  await writePersistedJob(job);
+  await chrome.alarms.create(RESUME_ALARM_NAME, { periodInMinutes: 0.5 });
+  void runPersistedJob(job, message.settings, false);
   return { accepted: true };
 }
 
+async function resumePersistedJob(): Promise<void> {
+  if (syncInFlight || resumeCheckInFlight) return;
+  resumeCheckInFlight = true;
+  try {
+    const job = await readPersistedJob();
+    if (!job || job.status !== 'running') return;
+    const settings = await loadSettings(chromeStorageAdapter());
+    if (!settings.apiKey) {
+      await writePersistedJob({
+        ...job,
+        status: 'failed',
+        error: '后台恢复时没有找到 DeepSeek API Key。重新保存设置后再继续。',
+        updatedAt: Date.now(),
+      });
+      await chrome.alarms.clear(RESUME_ALARM_NAME);
+      return;
+    }
+    await runPersistedJob(job, settings, true);
+  } finally {
+    resumeCheckInFlight = false;
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === RESUME_ALARM_NAME) void resumePersistedJob();
+});
+void resumePersistedJob().catch((error: unknown) => console.error('owlcatraz: recovery check failed', error));
+
 async function handleGetStatus(): Promise<StatusMessage> {
+  const syncJob = await readPersistedJob();
   let jwt: string | null;
   try {
     jwt = await readJwtCookie(chrome.cookies);
   } catch {
-    return notLoggedIn();
+    return notLoggedIn(syncJob);
   }
-  if (jwt === null) return notLoggedIn();
+  if (jwt === null) return notLoggedIn(syncJob);
 
   let userId: string;
   try {
@@ -149,7 +226,7 @@ async function handleGetStatus(): Promise<StatusMessage> {
   } catch {
     // Cookie present but unparseable — effectively "not logged in", because a
     // fresh duolingo.com sign-in is the recovery path.
-    return notLoggedIn();
+    return notLoggedIn(syncJob);
   }
 
   try {
@@ -166,6 +243,7 @@ async function handleGetStatus(): Promise<StatusMessage> {
       courseLanguage: course?.learningLanguage ?? null,
       fromLanguage: course?.fromLanguage ?? null,
       error: null,
+      syncJob,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -176,11 +254,12 @@ async function handleGetStatus(): Promise<StatusMessage> {
       courseLanguage: null,
       fromLanguage: null,
       error: `Could not read your Duolingo profile: ${message}`,
+      syncJob,
     };
   }
 }
 
-function notLoggedIn(): StatusMessage {
+function notLoggedIn(syncJob: SyncJobSnapshot | null): StatusMessage {
   return {
     type: 'status',
     loggedIn: false,
@@ -188,6 +267,7 @@ function notLoggedIn(): StatusMessage {
     courseLanguage: null,
     fromLanguage: null,
     error: null,
+    syncJob,
   };
 }
 
@@ -202,8 +282,11 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
     if (msg.type === 'startSync') {
-      sendResponse(dispatchStartSync(msg));
-      return false;
+      void dispatchStartSync(msg).then(sendResponse).catch((error: unknown) => {
+        console.error('owlcatraz: could not persist sync job', error);
+        sendResponse({ accepted: false });
+      });
+      return true;
     }
     return false;
   },

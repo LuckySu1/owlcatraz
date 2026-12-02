@@ -28,7 +28,7 @@ const AUDIO_FILENAME_PREFIX = 'duolingo_';
 // v6: French uses its dedicated one-card French → Chinese note type. Bump
 // so any notes created by the earlier development build are healed with the
 // French article/Chinese meaning fields and current card template.
-const BUILD_VERSION = 6;
+const BUILD_VERSION = 7;
 const BUILD_TAG_PREFIX = 'owlcatraz:build:';
 const BUILD_TAG_CURRENT = `${BUILD_TAG_PREFIX}${String(BUILD_VERSION)}`;
 
@@ -45,8 +45,11 @@ export interface SyncOptions {
   fetchImpl?: typeof fetch;
   audioFetchImpl?: typeof fetch;
   skipAudio?: boolean;
+  deferAudio?: boolean;
+  audioConcurrency?: number;
   batchSize?: number;
   onProgress?: (current: number, total: number, message: string) => void;
+  onAudioProgress?: (current: number, total: number, message: string) => void;
 }
 
 export interface SyncResult {
@@ -75,13 +78,20 @@ const NOTE_TYPE_FIELDS: readonly string[] = [
   'Notes',
   'Audio',
 ];
+const FRENCH_NOTE_TYPE_FIELDS: readonly string[] = [...NOTE_TYPE_FIELDS, 'AudioTTS'];
+function fieldsForModel(modelName: string): readonly string[] {
+  return modelName === FRENCH_MODEL_NAME ? FRENCH_NOTE_TYPE_FIELDS : NOTE_TYPE_FIELDS;
+}
 
 const NOTE_TYPE_CSS = `.card { font-family: sans-serif; font-size: 18px; text-align: center; }
 .target-large { font-size: 28px; margin: 12px 0; }
 .english { font-size: 22px; }
 .meta { color: #666; font-size: 14px; font-style: italic; }
 .notes { color: #444; font-size: 14px; margin-top: 8px; }
-.audio-hint, .type-prompt { color: #999; font-size: 12px; margin-top: 8px; }`;
+.audio-hint, .type-prompt { color: #999; font-size: 12px; margin-top: 8px; }
+.audio-controls { display:flex; align-items:flex-start; justify-content:center; gap:30px; margin:18px auto; }
+.audio-item { display:flex; flex-direction:column; align-items:center; gap:7px; min-width:64px; }
+.audio-label { color:#666; font-size:14px; line-height:1.2; }`;
 
 interface CardTemplate {
   Name: string;
@@ -124,7 +134,10 @@ const FRENCH_CARD_TEMPLATES: readonly CardTemplate[] = [
   {
     Name: 'French → Chinese',
     Front: `<div class="target-large">{{TargetWithArticle}}</div>
-<div class="audio">{{Audio}}</div>`,
+<div class="audio-controls">
+{{#Audio}}<div class="audio-item"><div>{{Audio}}</div><div class="audio-label">原声</div></div>{{/Audio}}
+{{#AudioTTS}}<div class="audio-item"><div>{{AudioTTS}}</div><div class="audio-label">TTS</div></div>{{/AudioTTS}}
+</div>`,
     Back: `{{FrontSide}}
 <hr>
 <div class="english">{{English}}</div>`,
@@ -242,59 +255,56 @@ export async function ensureDeck(deckName: string, options: InvokeOptions): Prom
 }
 
 export async function ensureNoteType(modelName: string, options: InvokeOptions): Promise<void> {
+  const expectedFields = fieldsForModel(modelName);
   const templatesForThisModel = templatesForModel(modelName);
   const names = await ankiInvoke<string[]>('modelNames', {}, options);
   if (Array.isArray(names) && names.includes(modelName)) {
-    // Pre-existing model — verify its field shape matches the schema this
-    // extension expects. A mismatched model silently breaks `addNotes` and
-    // duplicate detection (Anki keys duplicates off the model's first field).
-    const existing = await ankiInvoke<string[]>('modelFieldNames', { modelName }, options);
-    const ok =
+    let existing = await ankiInvoke<string[]>('modelFieldNames', { modelName }, options);
+    // Upgrade the old French note type by appending AudioTTS only.
+    if (
+      modelName === FRENCH_MODEL_NAME &&
       Array.isArray(existing) &&
       existing.length === NOTE_TYPE_FIELDS.length &&
-      existing.every((f, i) => f === NOTE_TYPE_FIELDS[i]);
-    if (!ok) {
+      existing.every((field, index) => field === NOTE_TYPE_FIELDS[index])
+    ) {
+      await ankiInvoke('modelFieldAdd', { modelName, fieldName: 'AudioTTS' }, options);
+      existing = await ankiInvoke<string[]>('modelFieldNames', { modelName }, options);
+    }
+    const valid =
+      Array.isArray(existing) &&
+      existing.length === expectedFields.length &&
+      existing.every((field, index) => field === expectedFields[index]);
+    if (!valid) {
       throw new Error(
-        `Anki note type "${modelName}" already exists but its fields do not match this extension's schema. ` +
-          `Expected [${NOTE_TYPE_FIELDS.join(', ')}], got [${Array.isArray(existing) ? existing.join(', ') : String(existing)}]. ` +
-          `Rename or delete the existing model in Anki, or pass a different modelName in extension settings.`,
+        `Anki note type "${modelName}" has an unsupported field layout. Expected [${expectedFields.join(', ')}], got [${Array.isArray(existing) ? existing.join(', ') : String(existing)}]. No notes were changed.`,
       );
     }
-    // Push current templates so existing decks pick up Recognition/Production
-    // edits when BUILD_VERSION is bumped. updateModelTemplates re-renders
-    // existing cards in place — review history is preserved. Idempotent at
-    // the Anki layer if the templates are already current, but we avoid the
-    // call when the stored templates already match to skip needless writes.
-    const storedRaw = await ankiInvoke<unknown>('modelTemplates', { modelName }, options);
-    const stored = storedRaw as Record<string, { Front?: string; Back?: string }> | null;
-    let templatesMatch = stored !== null && typeof stored === 'object';
-    if (templatesMatch && stored !== null) {
-      for (const t of templatesForThisModel) {
-        const have = stored[t.Name];
-        if (!have || have.Front !== t.Front || have.Back !== t.Back) {
-          templatesMatch = false;
+    const stored = await ankiInvoke<unknown>('modelTemplates', { modelName }, options) as
+      Record<string, { Front?: string; Back?: string }> | null;
+    let match = stored !== null && typeof stored === 'object';
+    if (match && stored !== null) {
+      for (const template of templatesForThisModel) {
+        const have = stored[template.Name];
+        if (!have || have.Front !== template.Front || have.Back !== template.Back) {
+          match = false;
           break;
         }
       }
     }
-    if (!templatesMatch) {
+    if (!match) {
       const templates: Record<string, { Front: string; Back: string }> = {};
-      for (const t of templatesForThisModel) templates[t.Name] = { Front: t.Front, Back: t.Back };
+      for (const template of templatesForThisModel) templates[template.Name] = { Front: template.Front, Back: template.Back };
       await ankiInvoke('updateModelTemplates', { model: { name: modelName, templates } }, options);
     }
     return;
   }
-  await ankiInvoke(
-    'createModel',
-    {
-      modelName,
-      inOrderFields: NOTE_TYPE_FIELDS,
-      css: NOTE_TYPE_CSS,
-      isCloze: false,
-      cardTemplates: templatesForThisModel,
-    },
-    options,
-  );
+  await ankiInvoke('createModel', {
+    modelName,
+    inOrderFields: expectedFields,
+    css: NOTE_TYPE_CSS,
+    isCloze: false,
+    cardTemplates: templatesForThisModel,
+  }, options);
 }
 
 export function formatPOS(enrichment: Enrichment): string {
@@ -368,6 +378,7 @@ function buildFields(
     Inflection: enrichment.inflection ?? '',
     Notes: enrichment.notes ?? '',
     Audio: audioField,
+    ...(language === 'fr' ? { AudioTTS: '' } : {}),
   };
   return { lemmaKey, fields };
 }
@@ -433,41 +444,73 @@ async function fetchExistingNotes(
   return out;
 }
 
-async function maybeStoreAudio(
-  note: NoteData,
+class AudioDownloadError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'AudioDownloadError';
+  }
+}
+interface PendingAudio {
+  noteId: number;
+  note: NoteData;
+  lemmaKey: string;
+}
+async function storeOriginalAudio(url: string, options: SyncOptions, invokeOpts: InvokeOptions): Promise<string> {
+  const fetchAudio = options.audioFetchImpl ?? options.fetchImpl ?? fetch;
+  let bytes: Uint8Array;
+  try {
+    const response = await fetchAudio(url);
+    if (!response.ok) throw new Error(`audio fetch HTTP ${String(response.status)}`);
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch (error) {
+    throw new AudioDownloadError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+  const hash = await sha256Hex(url);
+  const filename = `${AUDIO_FILENAME_PREFIX}${hash}.mp3`;
+  await ankiInvoke('storeMediaFile', { filename, data: uint8ToBase64(bytes) }, invokeOpts);
+  return `[sound:${filename}]`;
+}
+async function backfillAudio(
+  queue: PendingAudio[],
   options: SyncOptions,
   invokeOpts: InvokeOptions,
   result: SyncResult,
-): Promise<string> {
-  if (note.lexeme.audioURL === null || options.skipAudio === true) return '';
-  const audioFetch = options.audioFetchImpl ?? options.fetchImpl ?? fetch;
-  // Only swallow upstream audio-fetch / decode errors. If `storeMediaFile`
-  // fails it means AnkiConnect itself is broken (Anki crashed, addon
-  // disabled), and we want to bail fast instead of silently dropping audio
-  // for every subsequent note before the eventual `addNotes` call fails.
-  let bytes: Uint8Array;
-  try {
-    const res = await audioFetch(note.lexeme.audioURL);
-    if (!res.ok) {
-      throw new Error(`audio fetch HTTP ${String(res.status)}`);
+): Promise<void> {
+  const concurrency = Math.max(1, Math.min(5, Math.floor(options.audioConcurrency ?? 3)));
+  const tasks = new Map<string, Promise<string>>();
+  let next = 0;
+  let completed = 0;
+  const getAudio = (url: string): Promise<string> => {
+    let task = tasks.get(url);
+    if (!task) {
+      task = storeOriginalAudio(url, options, invokeOpts);
+      tasks.set(url, task);
     }
-    const buf = await res.arrayBuffer();
-    bytes = new Uint8Array(buf);
-  } catch (err) {
-    // The stats panel exposes the failure count, but without a console
-    // breadcrumb the user has no way to diagnose 404 vs. CORS vs. CDN
-    // rotation. One line per failing URL is enough.
-    const reason = err instanceof Error ? err.message : String(err);
-    console.warn(`owlcatraz: audio fetch failed for ${note.lexeme.audioURL}: ${reason}`);
-    result.audioFailed += 1;
-    return '';
-  }
-  const hash = await sha256Hex(note.lexeme.audioURL);
-  const filename = `${AUDIO_FILENAME_PREFIX}${hash}.mp3`;
-  const data = uint8ToBase64(bytes);
-  await ankiInvoke('storeMediaFile', { filename, data }, invokeOpts);
-  result.audioStored += 1;
-  return `[sound:${filename}]`;
+    return task;
+  };
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = next++;
+      const item = queue[index];
+      if (!item) return;
+      const url = item.note.lexeme.audioURL;
+      if (url) {
+        try {
+          const audioTag = await getAudio(url);
+          // Partial field update means AudioTTS stays untouched.
+          await ankiInvoke('updateNoteFields', { note: { id: item.noteId, fields: { Audio: audioTag } } }, invokeOpts);
+          result.audioStored += 1;
+        } catch (error) {
+          if (!(error instanceof AudioDownloadError)) throw error;
+          result.audioFailed += 1;
+          result.failed.push({ lemmaKey: item.lemmaKey, reason: error.message });
+        }
+      }
+      completed += 1;
+      options.onAudioProgress?.(completed, queue.length, `Original audio: ${String(completed)} / ${String(queue.length)}.`);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
 }
 
 function hasCurrentBuildTag(tags: readonly string[]): boolean {
@@ -514,210 +557,134 @@ function fieldsEqual(a: Record<string, string>, b: Record<string, string>): bool
 }
 
 export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promise<SyncResult> {
-  const result: SyncResult = {
-    added: 0,
-    skipped: 0,
-    updated: 0,
-    audioStored: 0,
-    audioFailed: 0,
-    failed: [],
-  };
+  const result: SyncResult = { added: 0, skipped: 0, updated: 0, audioStored: 0, audioFailed: 0, failed: [] };
   const ankiUrl = options.ankiUrl ?? DEFAULT_ANKI_URL;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const modelName =
-    options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
+  const modelName = options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
   const invokeOpts: InvokeOptions = { ankiUrl, fetchImpl };
-
   const version = await ankiInvoke<unknown>('version', {}, invokeOpts);
   if (typeof version !== 'number' || version < ANKI_CONNECT_VERSION) {
-    throw new Error(
-      `AnkiConnect returned version ${String(version)} but ${String(ANKI_CONNECT_VERSION)}+ is required. Install/update the AnkiConnect addon in Anki (https://foosoft.net/projects/anki-connect/).`,
-    );
+    throw new Error(`AnkiConnect returned version ${String(version)} but ${String(ANKI_CONNECT_VERSION)}+ is required. Install/update AnkiConnect.`);
   }
-
   await ensureDeck(options.deckName, invokeOpts);
   await ensureNoteType(modelName, invokeOpts);
-
   if (notes.length === 0) return result;
 
   const existingByKey = await fetchExistingNotes(options.deckName, modelName, invokeOpts);
-
-  // Three-way split:
-  // - currentSkip: existing note already at BUILD_TAG_CURRENT → nothing to do.
-  // - toUpdate: existing note at older build → updateNoteFields (if fields
-  //   differ) + replaceTags. Audio is re-fetched only when the existing
-  //   Audio field is empty (e.g. v1 had audio-fetch failure that we want to
-  //   retry under v2). Otherwise we keep the existing Audio value so the
-  //   user's already-stored MP3 isn't dropped.
-  // - toAdd: no existing note → audio fetch + addNotes.
-  // Critical invariant: notes are NEVER deleted-and-recreated in the update
-  // path. updateNoteFields mutates in place; cards keep their full review
-  // scheduling/history.
-  interface UpdateCandidate {
-    lemmaKey: string;
-    existing: ExistingNote;
-    note: NoteData;
-  }
-  const toUpdate: UpdateCandidate[] = [];
-  const toAddInputs: { lemmaKey: string; note: NoteData }[] = [];
+  const toUpdate: { lemmaKey: string; existing: ExistingNote; note: NoteData }[] = [];
+  const toAdd: { lemmaKey: string; note: NoteData }[] = [];
+  const audioQueue: PendingAudio[] = [];
   for (const note of notes) {
     const lemmaKey = computeLemmaKey(note);
-    // Identity lookup is by (language, text) read from stored fields in
-    // fetchExistingNotes, not by lemmaKey — so the heal still finds a
-    // note even after we change LemmaKey's schema (which is exactly what
-    // v3 → v4 does).
-    const identityKey = `${note.language}:${note.lexeme.text}`;
-    const existing = existingByKey.get(identityKey);
-    if (existing) {
-      if (hasCurrentBuildTag(existing.tags)) {
-        result.skipped += 1;
-        continue;
+    const existing = existingByKey.get(`${note.language}:${note.lexeme.text}`);
+    if (!existing) {
+      toAdd.push({ lemmaKey, note });
+      continue;
+    }
+    const existingAudio = existing.fields['Audio'] ?? '';
+    if (hasCurrentBuildTag(existing.tags)) {
+      result.skipped += 1;
+      if (!existingAudio && note.lexeme.audioURL && options.skipAudio !== true) {
+        audioQueue.push({ noteId: existing.noteId, note, lemmaKey });
       }
-      toUpdate.push({ lemmaKey, existing, note });
     } else {
-      toAddInputs.push({ lemmaKey, note });
+      toUpdate.push({ lemmaKey, existing, note });
     }
   }
 
   let processed = result.skipped;
   options.onProgress?.(processed, notes.length, 'Checking existing notes in Anki…');
-
-  for (const u of toUpdate) {
-    const existingAudio = u.existing.fields['Audio'] ?? '';
+  for (const candidate of toUpdate) {
+    const existingAudio = candidate.existing.fields['Audio'] ?? '';
+    const { fields } = buildFields(candidate.note, existingAudio);
+    if (candidate.note.language === 'fr') {
+      fields['AudioTTS'] = candidate.existing.fields['AudioTTS'] ?? '';
+    }
     try {
-      const audioField =
-        existingAudio !== ''
-          ? existingAudio
-          : await maybeStoreAudio(u.note, options, invokeOpts, result);
-      const { fields } = buildFields(u.note, audioField);
-      const nextTagList = nextTags(u.existing.tags, u.note.language);
-      const fieldsChanged = !fieldsEqual(fields, u.existing.fields);
-      if (fieldsChanged) {
-        await ankiInvoke(
-          'updateNoteFields',
-          { note: { id: u.existing.noteId, fields } },
-          invokeOpts,
-        );
+      if (!fieldsEqual(fields, candidate.existing.fields)) {
+        await ankiInvoke('updateNoteFields', { note: { id: candidate.existing.noteId, fields } }, invokeOpts);
         result.updated += 1;
       } else {
         result.skipped += 1;
       }
-      await ankiInvoke(
-        'updateNoteTags',
-        { note: u.existing.noteId, tags: nextTagList },
-        invokeOpts,
-      );
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      result.failed.push({ lemmaKey: u.lemmaKey, reason: `update failed: ${reason}` });
+      await ankiInvoke('updateNoteTags', {
+        note: candidate.existing.noteId,
+        tags: nextTags(candidate.existing.tags, candidate.note.language),
+      }, invokeOpts);
+      if (!existingAudio && candidate.note.lexeme.audioURL && options.skipAudio !== true) {
+        audioQueue.push({ noteId: candidate.existing.noteId, note: candidate.note, lemmaKey: candidate.lemmaKey });
+      }
+    } catch (error) {
+      result.failed.push({ lemmaKey: candidate.lemmaKey, reason: `update failed: ${error instanceof Error ? error.message : String(error)}` });
     }
     processed += 1;
-    options.onProgress?.(
-      processed,
-      notes.length,
-      `Checked/updated existing notes: ${String(processed)} / ${String(notes.length)}.`,
-    );
-  }
-
-  if (toAddInputs.length === 0) {
-    options.onProgress?.(
-      notes.length,
-      notes.length,
-      `Finished: ${String(result.added)} added, ${String(result.skipped)} skipped.`,
-    );
-    return result;
+    options.onProgress?.(processed, notes.length, `Checked/updated notes: ${String(processed)} / ${String(notes.length)}.`);
   }
 
   const batchSize = options.batchSize ?? 50;
-  if (!Number.isInteger(batchSize) || batchSize < 1) {
-    throw new Error(`syncToAnki: batchSize must be a positive integer (got ${String(batchSize)})`);
-  }
-
-  for (let offset = 0; offset < toAddInputs.length; offset += batchSize) {
-    const candidates = toAddInputs.slice(offset, offset + batchSize);
-    const built: BuiltNote[] = [];
-    for (let i = 0; i < candidates.length; i += 1) {
-      const candidate = candidates[i];
-      if (candidate === undefined) continue;
-      const audioField = await maybeStoreAudio(candidate.note, options, invokeOpts, result);
-      const { fields } = buildFields(candidate.note, audioField);
-      built.push({ lemmaKey: candidate.lemmaKey, fields, language: candidate.note.language });
-      options.onProgress?.(
-        processed,
-        notes.length,
-        `Preparing audio and note data: ${String(offset + i + 1)} / ${String(toAddInputs.length)} new notes.`,
-      );
-    }
-    if (built.length === 0) continue;
-
-    const ankiNotes = built.map((b) => ({
+  if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error(`Invalid batchSize: ${String(batchSize)}`);
+  for (let offset = 0; offset < toAdd.length; offset += batchSize) {
+    const candidates = toAdd.slice(offset, offset + batchSize);
+    const built = candidates.map((candidate) => {
+      const { fields } = buildFields(candidate.note, '');
+      return { lemmaKey: candidate.lemmaKey, fields, language: candidate.note.language };
+    });
+    const payload = built.map((item) => ({
       deckName: options.deckName,
       modelName,
-      fields: b.fields,
+      fields: item.fields,
       options: {
         allowDuplicate: false,
         duplicateScope: 'deck',
-        duplicateScopeOptions: {
-          deckName: options.deckName,
-          checkChildren: false,
-          checkAllModels: false,
-        },
+        duplicateScopeOptions: { deckName: options.deckName, checkChildren: false, checkAllModels: false },
       },
-      tags: [NOTE_TAGS_BASE, b.language, BUILD_TAG_CURRENT],
+      tags: [NOTE_TAGS_BASE, item.language, BUILD_TAG_CURRENT],
     }));
-
     let ids: (number | null)[];
     try {
-      ids = await ankiInvoke<(number | null)[]>('addNotes', { notes: ankiNotes }, invokeOpts);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const dupMatches = msg.match(/cannot create note because it is a duplicate/g);
-      if (
-        msg.includes('"addNotes"') &&
-        dupMatches !== null &&
-        dupMatches.length === ankiNotes.length
-      ) {
-        ids = new Array<number | null>(ankiNotes.length).fill(null);
+      ids = await ankiInvoke<(number | null)[]>('addNotes', { notes: payload }, invokeOpts);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const duplicates = message.match(/cannot create note because it is a duplicate/g);
+      if (message.includes('"addNotes"') && duplicates && duplicates.length === payload.length) {
+        ids = new Array<number | null>(payload.length).fill(null);
       } else {
-        // Earlier chunks remain committed; retry preflights them and continues
-        // with the first chunk that has not been written.
-        throw err;
+        throw error;
       }
     }
     if (!Array.isArray(ids) || ids.length !== built.length) {
-      throw new Error(
-        `AnkiConnect addNotes returned ${String(Array.isArray(ids) ? ids.length : 'non-array')} entries; expected ${String(built.length)}`,
-      );
+      throw new Error(`AnkiConnect addNotes returned an unexpected number of IDs; expected ${String(built.length)}.`);
     }
-
-    for (let i = 0; i < ids.length; i += 1) {
-      const id = ids[i];
-      const b = built[i];
-      if (b === undefined) continue;
-      if (typeof id === 'number') {
-        result.added += 1;
-        continue;
-      }
-      const query = `deck:"${escapeAnkiQueryValue(options.deckName)}" LemmaKey:"${escapeAnkiQueryValue(b.lemmaKey)}"`;
-      const found = await ankiInvoke<number[]>('findNotes', { query }, invokeOpts);
-      if (Array.isArray(found) && found.length >= 1) {
-        result.skipped += 1;
+    for (let index = 0; index < ids.length; index += 1) {
+      const id = ids[index];
+      const builtNote = built[index];
+      const candidate = candidates[index];
+      if (!builtNote || !candidate) continue;
+      let noteId = typeof id === 'number' ? id : null;
+      if (noteId === null) {
+        const query = `deck:"${escapeAnkiQueryValue(options.deckName)}" LemmaKey:"${escapeAnkiQueryValue(builtNote.lemmaKey)}"`;
+        const found = await ankiInvoke<number[]>('findNotes', { query }, invokeOpts);
+        noteId = Array.isArray(found) && typeof found[0] === 'number' ? found[0] : null;
+        if (noteId !== null) result.skipped += 1;
+        else result.failed.push({ lemmaKey: builtNote.lemmaKey, reason: 'addNotes returned null but no existing note was found' });
       } else {
-        result.failed.push({
-          lemmaKey: b.lemmaKey,
-          reason: 'addNotes returned null but no existing note found',
-        });
+        result.added += 1;
+      }
+      if (noteId !== null && candidate.note.lexeme.audioURL && options.skipAudio !== true) {
+        audioQueue.push({ noteId, note: candidate.note, lemmaKey: candidate.lemmaKey });
       }
     }
-
     processed += candidates.length;
     options.onProgress?.(
       Math.min(processed, notes.length),
       notes.length,
-      `Wrote batch ${String(Math.floor(offset / batchSize) + 1)}: ${String(processed)} / ${String(notes.length)} notes processed.`,
+      `Created text batch ${String(Math.floor(offset / batchSize) + 1)}; original audio queued separately.`,
     );
   }
 
+  if (options.skipAudio !== true && options.deferAudio !== true) {
+    await backfillAudio(audioQueue, options, invokeOpts, result);
+  }
   return result;
 }
 
@@ -725,6 +692,7 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
 // reaching into module internals.
 export const __test = {
   NOTE_TYPE_FIELDS,
+  FRENCH_NOTE_TYPE_FIELDS,
   NOTE_TYPE_CSS,
   CARD_TEMPLATES: GENERAL_CARD_TEMPLATES,
   FRENCH_CARD_TEMPLATES,

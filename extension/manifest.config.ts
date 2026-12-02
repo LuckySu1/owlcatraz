@@ -38,7 +38,7 @@ export default defineManifest({
   // and we need `tabIds: [-1]` (TAB_ID_NONE) to scope the rule to
   // service-worker fetches so the user's normal browsing traffic is
   // unaffected.
-  permissions: ['storage', 'cookies', 'declarativeNetRequestWithHostAccess'],
+  permissions: ['storage', 'cookies', 'alarms', 'declarativeNetRequestWithHostAccess'],
   host_permissions: [
     'https://*.duolingo.com/*',
     // Duolingo serves lexeme audio off a single CloudFront distribution. The
