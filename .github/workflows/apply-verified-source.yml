@@ -1,0 +1,41 @@
+name: Apply DeepSeek source bundle
+
+on:
+  push:
+    branches: [deepseek-anki]
+
+permissions:
+  contents: write
+
+jobs:
+  apply-source:
+    if: "!contains(github.event.head_commit.message, '[bundle-applied]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: deepseek-anki
+          fetch-depth: 0
+
+      - name: Apply the verified source bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="deepseek-verified-source.zip"
+          test -f "$bundle"
+          tmp="$RUNNER_TEMP/owlcatraz-source"
+          mkdir -p "$tmp"
+          unzip -q "$bundle" -d "$tmp"
+          source_dir="$tmp/owlcatraz-main"
+          test -f "$source_dir/extension/package.json"
+          cp -a "$source_dir/." .
+          rm -f "$bundle" .github/workflows/apply-verified-source.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No source changes found."
+            exit 1
+          fi
+          git commit -m "feat: add DeepSeek French Anki support [bundle-applied]"
+          git push origin HEAD:deepseek-anki
