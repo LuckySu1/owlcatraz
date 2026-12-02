@@ -321,7 +321,10 @@ describe('French note type — French → Chinese', () => {
       deckNames: () => [],
       createDeck: () => null,
       modelNames: () => [],
-      createModel: (params) => { createdModels.push(params); return null; },
+      createModel: (params) => {
+        createdModels.push(params);
+        return null;
+      },
       findNotes: () => [],
       addNotes: (params) => {
         const payload = params['notes'];
@@ -332,21 +335,32 @@ describe('French note type — French → Chinese', () => {
       },
     });
 
-    const result = await syncToAnki([
-      {
-        lexeme: lex({ text: 'maison', translations: ['house'] }),
-        enrichment: enr({
-          text: 'maison', pos: 'noun', gender: 'f', number: 'singular',
-          article: 'une', lemma: 'maison', meaningZh: '房子；住宅',
-        }),
-        language: 'fr',
-      },
-    ], { deckName: 'Duolingo::French', skipAudio: true, fetchImpl });
+    const result = await syncToAnki(
+      [
+        {
+          lexeme: lex({ text: 'maison', translations: ['house'] }),
+          enrichment: enr({
+            text: 'maison',
+            pos: 'noun',
+            gender: 'f',
+            number: 'singular',
+            article: 'une',
+            lemma: 'maison',
+            meaningZh: '房子；住宅',
+          }),
+          language: 'fr',
+        },
+      ],
+      { deckName: 'Duolingo::French', skipAudio: true, fetchImpl },
+    );
 
     expect(result.added).toBe(1);
     const createdModel = createdModels[0];
     if (createdModel === undefined) throw new Error('French note type was not created');
-    const model = createdModel as unknown as { modelName: string; cardTemplates: { Name: string; Front: string; Back: string }[] };
+    const model = createdModel as unknown as {
+      modelName: string;
+      cardTemplates: { Name: string; Front: string; Back: string }[];
+    };
     expect(model.modelName).toBe('Owlcatraz French');
     expect(model.cardTemplates).toHaveLength(1);
     expect(model.cardTemplates[0]?.Name).toBe('French → Chinese');

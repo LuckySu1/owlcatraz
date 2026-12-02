@@ -109,7 +109,17 @@ function buildToolSchema(module: LanguageModule): object {
           type: 'object',
           required:
             module.code === 'fr'
-              ? ['text', 'pos', 'lemma', 'gender', 'number', 'article', 'inflection', 'notes', 'meaningZh']
+              ? [
+                  'text',
+                  'pos',
+                  'lemma',
+                  'gender',
+                  'number',
+                  'article',
+                  'inflection',
+                  'notes',
+                  'meaningZh',
+                ]
               : ['text', 'pos', 'lemma'],
           properties: {
             text: { type: 'string', description: 'exact text of the input lexeme' },
@@ -148,7 +158,15 @@ function buildToolSchema(module: LanguageModule): object {
               type: ['string', 'null'],
               description: 'anything else useful for an Anki card, max ~60 chars',
             },
-            ...(module.code === 'fr' ? { meaningZh: { type: 'string', description: 'Concise, natural Chinese meaning of the French lexeme. Use simplified Chinese.' } } : {}),
+            ...(module.code === 'fr'
+              ? {
+                  meaningZh: {
+                    type: 'string',
+                    description:
+                      'Concise, natural Chinese meaning of the French lexeme. Use simplified Chinese.',
+                  },
+                }
+              : {}),
           },
         },
       },
@@ -311,8 +329,13 @@ function validateEnrichment(
     throw new Error(`enrichLexemes: enrichment for "${text}" has invalid notes`);
   }
   const meaningZhRaw = v['meaningZh'];
-  if (module.code === 'fr' && (typeof meaningZhRaw !== 'string' || meaningZhRaw.trim().length === 0)) {
-    throw new Error(`enrichLexemes: enrichment for "${text}" is missing its Chinese meaning (meaningZh)`);
+  if (
+    module.code === 'fr' &&
+    (typeof meaningZhRaw !== 'string' || meaningZhRaw.trim().length === 0)
+  ) {
+    throw new Error(
+      `enrichLexemes: enrichment for "${text}" is missing its Chinese meaning (meaningZh)`,
+    );
   }
   return {
     text,
@@ -355,7 +378,12 @@ function parseEnrichmentsResponse(
   }
   const obj = json as Record<string, unknown>;
   const choices = obj['choices'];
-  if (!Array.isArray(choices) || choices.length === 0 || typeof choices[0] !== 'object' || choices[0] === null) {
+  if (
+    !Array.isArray(choices) ||
+    choices.length === 0 ||
+    typeof choices[0] !== 'object' ||
+    choices[0] === null
+  ) {
     throw new Error(`enrichLexemes: DeepSeek response has no choices — ${previewJson(obj)}`);
   }
   const choice = choices[0] as Record<string, unknown>;
@@ -364,11 +392,15 @@ function parseEnrichmentsResponse(
   }
   const message = choice['message'];
   if (typeof message !== 'object' || message === null) {
-    throw new Error(`enrichLexemes: DeepSeek response has no assistant message — ${previewJson(choice)}`);
+    throw new Error(
+      `enrichLexemes: DeepSeek response has no assistant message — ${previewJson(choice)}`,
+    );
   }
   const toolCalls = (message as Record<string, unknown>)['tool_calls'];
   if (!Array.isArray(toolCalls)) {
-    throw new Error(`enrichLexemes: DeepSeek returned no function tool call — ${previewJson(message)}`);
+    throw new Error(
+      `enrichLexemes: DeepSeek returned no function tool call — ${previewJson(message)}`,
+    );
   }
   let toolInput: unknown;
   for (const call of toolCalls) {
@@ -377,16 +409,23 @@ function parseEnrichmentsResponse(
     if (typeof fn !== 'object' || fn === null) continue;
     const f = fn as Record<string, unknown>;
     if (f['name'] !== TOOL_NAME || typeof f['arguments'] !== 'string') continue;
-    try { toolInput = JSON.parse(f['arguments']) as unknown; }
-    catch (cause) { throw new Error('enrichLexemes: DeepSeek function arguments are not valid JSON', { cause }); }
+    try {
+      toolInput = JSON.parse(f['arguments']) as unknown;
+    } catch (cause) {
+      throw new Error('enrichLexemes: DeepSeek function arguments are not valid JSON', { cause });
+    }
     break;
   }
   if (typeof toolInput !== 'object' || toolInput === null) {
-    throw new Error(`enrichLexemes: DeepSeek response did not call ${TOOL_NAME} — ${previewJson(toolCalls)}`);
+    throw new Error(
+      `enrichLexemes: DeepSeek response did not call ${TOOL_NAME} — ${previewJson(toolCalls)}`,
+    );
   }
   const arr = (toolInput as Record<string, unknown>)['enrichments'];
   if (!Array.isArray(arr)) {
-    throw new Error(`enrichLexemes: function arguments have no enrichments array — ${previewJson(toolInput)}`);
+    throw new Error(
+      `enrichLexemes: function arguments have no enrichments array — ${previewJson(toolInput)}`,
+    );
   }
   const inputTexts = new Set(inputs.map((i) => i.lexeme.text));
   return arr.map((item) => validateEnrichment(item, inputTexts, module));
@@ -409,16 +448,19 @@ async function callDeepSeek(
   const userContent =
     'Examples (input followed by the function arguments you should return):\n' +
     module.enrichment.fewShot
-      .map((ex, n) =>
-        `Example ${String(n + 1)}:\n  Input: ${JSON.stringify(ex.input)}\n  Function arguments: ${JSON.stringify(ex.output)}`,
+      .map(
+        (ex, n) =>
+          `Example ${String(n + 1)}:\n  Input: ${JSON.stringify(ex.input)}\n  Function arguments: ${JSON.stringify(ex.output)}`,
       )
       .join('\n') +
     '\n\nLexemes to enrich (call record_enrichments once with one entry per lexeme):\n' +
     JSON.stringify(lexemesPayload);
 
-  const systemPrompt = module.enrichment.systemPrompt + (module.code === 'fr'
-    ? '\n\nAdditional requirement: For EVERY French lexeme, return meaningZh: a concise and accurate Simplified Chinese meaning based on the supplied translations and French usage. Keep it short; do not return English.'
-    : '');
+  const systemPrompt =
+    module.enrichment.systemPrompt +
+    (module.code === 'fr'
+      ? '\n\nAdditional requirement: For EVERY French lexeme, return meaningZh: a concise and accurate Simplified Chinese meaning based on the supplied translations and French usage. Keep it short; do not return English.'
+      : '');
   const body = {
     model,
     max_tokens: MAX_TOKENS,
@@ -499,7 +541,11 @@ export async function enrichLexemes(
     const key = remainderKeys[i];
     if (key === undefined) continue;
     const entry = stored[key];
-    if (entry !== undefined && isCacheEntry(entry) && (langCode !== 'fr' || typeof entry.enrichment.meaningZh === 'string')) {
+    if (
+      entry !== undefined &&
+      isCacheEntry(entry) &&
+      (langCode !== 'fr' || typeof entry.enrichment.meaningZh === 'string')
+    ) {
       cached.set(r.idx, entry.enrichment);
     } else {
       pending.push({ idx: r.idx, key, input: r.input });

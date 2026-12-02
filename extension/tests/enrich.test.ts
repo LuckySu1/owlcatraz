@@ -62,15 +62,23 @@ function makeEnrichment(partial: Partial<Enrichment> & { text: string }): Enrich
 function mockToolResponse(enrichments: unknown[]): Response {
   const body = {
     id: 'chatcmpl_test',
-    choices: [{
-      index: 0,
-      finish_reason: 'tool_calls',
-      message: {
-        role: 'assistant',
-        content: null,
-        tool_calls: [{ id: 'call_test', type: 'function', function: { name: __test.TOOL_NAME, arguments: JSON.stringify({ enrichments }) } }],
+    choices: [
+      {
+        index: 0,
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'call_test',
+              type: 'function',
+              function: { name: __test.TOOL_NAME, arguments: JSON.stringify({ enrichments }) },
+            },
+          ],
+        },
       },
-    }],
+    ],
   };
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -208,7 +216,10 @@ describe('enrichLexemes — cache miss → API call', () => {
     expect(body.tools).toHaveLength(1);
     expect(body.tools[0]?.type).toBe('function');
     expect(body.tools[0]?.function.name).toBe('record_enrichments');
-    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'record_enrichments' } });
+    expect(body.tool_choice).toEqual({
+      type: 'function',
+      function: { name: 'record_enrichments' },
+    });
     expect(body.messages[0]?.role).toBe('system');
     expect(body.messages[0]?.content).toContain('Greek linguistics');
     expect(body.messages[1]?.role).toBe('user');
@@ -530,19 +541,36 @@ describe('enrichLexemes — French → Chinese', () => {
     const requestBodies: Record<string, unknown>[] = [];
     const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       requestBodies.push(JSON.parse((init?.body as string) ?? '{}') as Record<string, unknown>);
-      return mockToolResponse([{
-        text: 'maison', pos: 'noun', gender: 'f', number: 'singular', article: 'une',
-        lemma: 'maison', inflection: null, notes: null, meaningZh: '房子；住宅',
-      }]);
+      return mockToolResponse([
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子；住宅',
+        },
+      ]);
     }) as unknown as typeof fetch;
 
     const [result] = await enrichLexemes([input], {
-      apiKey: 'sk-test', languageModule: fr, storage: memoryStorage(), fetchImpl,
+      apiKey: 'sk-test',
+      languageModule: fr,
+      storage: memoryStorage(),
+      fetchImpl,
     });
 
     expect(result).toMatchObject({
-      text: 'maison', pos: 'noun', gender: 'f', number: 'singular',
-      article: 'une', lemma: 'maison', meaningZh: '房子；住宅',
+      text: 'maison',
+      pos: 'noun',
+      gender: 'f',
+      number: 'singular',
+      article: 'une',
+      lemma: 'maison',
+      meaningZh: '房子；住宅',
     });
     const requestBody = requestBodies[0];
     if (requestBody === undefined) throw new Error('DeepSeek fetch was not called');
@@ -560,11 +588,16 @@ describe('enrichLexemes — French → Chinese', () => {
       }>;
     };
     expect(body.thinking).toEqual({ type: 'disabled' });
-    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'record_enrichments' } });
-    expect(body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required)
-      .toContain('meaningZh');
-    expect(body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required)
-      .toContain('article');
+    expect(body.tool_choice).toEqual({
+      type: 'function',
+      function: { name: 'record_enrichments' },
+    });
+    expect(
+      body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required,
+    ).toContain('meaningZh');
+    expect(
+      body.tools?.[0]?.function?.parameters?.properties?.enrichments?.items?.required,
+    ).toContain('article');
   });
 
   it('rejects a French noun when its gender or indefinite article is missing', async () => {
@@ -572,14 +605,30 @@ describe('enrichLexemes — French → Chinese', () => {
       lexeme: lex('maison', ['house']),
       morphology: fr.inferMorphology(lex('maison', ['house'])),
     };
-    const fetchImpl = vi.fn(async () => mockToolResponse([{
-      text: 'maison', pos: 'noun', gender: null, number: 'singular', article: null,
-      lemma: 'maison', inflection: null, notes: null, meaningZh: '房子',
-    }])) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async () =>
+      mockToolResponse([
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: null,
+          number: 'singular',
+          article: null,
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子',
+        },
+      ]),
+    ) as unknown as typeof fetch;
 
-    await expect(enrichLexemes([input], {
-      apiKey: 'sk-test', languageModule: fr, storage: memoryStorage(), fetchImpl,
-    })).rejects.toThrow(/French noun.*must include gender, number, and an indefinite article/);
+    await expect(
+      enrichLexemes([input], {
+        apiKey: 'sk-test',
+        languageModule: fr,
+        storage: memoryStorage(),
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/French noun.*must include gender, number, and an indefinite article/);
   });
 
   it('rejects a French lexeme when the Chinese meaning is missing', async () => {
@@ -587,14 +636,29 @@ describe('enrichLexemes — French → Chinese', () => {
       lexeme: lex('bonjour', ['hello']),
       morphology: fr.inferMorphology(lex('bonjour', ['hello'])),
     };
-    const fetchImpl = vi.fn(async () => mockToolResponse([{
-      text: 'bonjour', pos: 'interjection', gender: null, number: null, article: null,
-      lemma: 'bonjour', inflection: null, notes: null,
-    }])) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async () =>
+      mockToolResponse([
+        {
+          text: 'bonjour',
+          pos: 'interjection',
+          gender: null,
+          number: null,
+          article: null,
+          lemma: 'bonjour',
+          inflection: null,
+          notes: null,
+        },
+      ]),
+    ) as unknown as typeof fetch;
 
-    await expect(enrichLexemes([input], {
-      apiKey: 'sk-test', languageModule: fr, storage: memoryStorage(), fetchImpl,
-    })).rejects.toThrow(/missing its Chinese meaning/);
+    await expect(
+      enrichLexemes([input], {
+        apiKey: 'sk-test',
+        languageModule: fr,
+        storage: memoryStorage(),
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/missing its Chinese meaning/);
   });
 
   it('re-enriches old French cache entries that do not contain Chinese meaning', async () => {
@@ -604,17 +668,40 @@ describe('enrichLexemes — French → Chinese', () => {
     };
     const key = await __test.cacheKey(fr.code, 'maison');
     const oldEntry = {
-      enrichment: { text: 'maison', pos: 'noun', gender: 'f', number: 'singular', article: 'une', lemma: 'maison', inflection: null, notes: null },
+      enrichment: {
+        text: 'maison',
+        pos: 'noun',
+        gender: 'f',
+        number: 'singular',
+        article: 'une',
+        lemma: 'maison',
+        inflection: null,
+        notes: null,
+      },
       cachedAt: 123,
     };
     const storage = memoryStorage({ [key]: oldEntry });
-    const fetchImpl = vi.fn(async () => mockToolResponse([{
-      text: 'maison', pos: 'noun', gender: 'f', number: 'singular', article: 'une',
-      lemma: 'maison', inflection: null, notes: null, meaningZh: '房子',
-    }])) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async () =>
+      mockToolResponse([
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子',
+        },
+      ]),
+    ) as unknown as typeof fetch;
 
     const [result] = await enrichLexemes([input], {
-      apiKey: 'sk-test', languageModule: fr, storage, fetchImpl,
+      apiKey: 'sk-test',
+      languageModule: fr,
+      storage,
+      fetchImpl,
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(result?.meaningZh).toBe('房子');

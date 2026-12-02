@@ -37,19 +37,23 @@ const TOOL_NAME = 'record_enrichments';
 function llmToolResponse(enrichments: unknown[]): Response {
   return jsonResponse({
     id: 'chatcmpl_test',
-    choices: [{
-      index: 0,
-      finish_reason: 'tool_calls',
-      message: {
-        role: 'assistant',
-        content: null,
-        tool_calls: [{
-          id: 'call_test',
-          type: 'function',
-          function: { name: TOOL_NAME, arguments: JSON.stringify({ enrichments }) },
-        }],
+    choices: [
+      {
+        index: 0,
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'call_test',
+              type: 'function',
+              function: { name: TOOL_NAME, arguments: JSON.stringify({ enrichments }) },
+            },
+          ],
+        },
       },
-    }],
+    ],
   });
 }
 
@@ -264,10 +268,19 @@ describe('runFullSync — French → Chinese', () => {
     const { fetchImpl, callsByHost, ankiCalls } = routedFetch({
       profile: { currentCourse: { learningLanguage: 'fr', fromLanguage: 'en' } },
       lexemes: [lex('maison', ['house'])],
-      llmEnrichments: [{
-        text: 'maison', pos: 'noun', gender: 'f', number: 'singular', article: 'une',
-        lemma: 'maison', inflection: null, notes: null, meaningZh: '房子；住宅',
-      }],
+      llmEnrichments: [
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子；住宅',
+        },
+      ],
     });
 
     const result = await runFullSync({

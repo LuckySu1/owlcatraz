@@ -349,9 +349,10 @@ function buildFields(
   // Recognition card shows English on the front, so any Greek-language hint
   // (morpheme breakdown, root words, etc.) appended here would leak the
   // answer the learner is being asked to type.
-  const english = language === 'fr'
-    ? (enrichment.meaningZh ?? lexeme.translations.join(' / '))
-    : lexeme.translations.join(' / ');
+  const english =
+    language === 'fr'
+      ? (enrichment.meaningZh ?? lexeme.translations.join(' / '))
+      : lexeme.translations.join(' / ');
   const targetWithArticle =
     enrichment.article !== null ? `${enrichment.article} ${lexeme.text}` : lexeme.text;
   const fields: Record<string, string> = {
@@ -521,7 +522,8 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
   };
   const ankiUrl = options.ankiUrl ?? DEFAULT_ANKI_URL;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const modelName = options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
+  const modelName =
+    options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
   const invokeOpts: InvokeOptions = { ankiUrl, fetchImpl };
 
   const version = await ankiInvoke<unknown>('version', {}, invokeOpts);
