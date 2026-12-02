@@ -8,7 +8,7 @@ that aren't obvious from reading the code.
 
 A Chrome MV3 extension that exports a user's own Duolingo vocabulary into
 an Anki deck. Runs locally in the user's browser, talks to Duolingo with
-the user's own session cookie, calls the Anthropic API with the user's own
+the user's own session cookie, calls the DeepSeek API with the user's own
 key for grammatical enrichment, and writes notes to a local Anki instance
 via AnkiConnect on `127.0.0.1:8765`.
 
@@ -74,7 +74,7 @@ extension/src/
   lib/lang/registry.ts           LANGUAGE_MODULES, getLanguageModule, resolveDeckName
   lib/lang/el.ts                 Greek module: morphology + enrichment config
   lib/lang/fr.ts                 French module: morphology + enrichment config
-  lib/enrich.ts                  Anthropic API enrichment + chrome.storage cache
+  lib/enrich.ts                  DeepSeek API enrichment + chrome.storage cache
   lib/anki.ts                    AnkiConnect: ensureDeck, ensureNoteType, syncToAnki
   lib/sync.ts                    Orchestrates the full pipeline; emits progress
   lib/settings.ts                API key, deck name, skipAudio persistence
@@ -131,9 +131,9 @@ The offline test suite at `tests/` covers data validation, morphology,
 enrichment, Anki write, and sync orchestration. The popup-smoke test
 exercises the `deriveViewFromStatus` state machine against happy-dom.
 
-The live Duolingo API, the Anthropic API, and AnkiConnect integrations
+The live Duolingo API, the DeepSeek API, and AnkiConnect integrations
 can only be verified by hand against a real Chrome profile, a real
-Anthropic key, and a running Anki + AnkiConnect. The README's "End-to-end
+DeepSeek key, and a running Anki + AnkiConnect. The README's "End-to-end
 smoke test" section is the canonical procedure.
 
 When adding new test code:

@@ -149,8 +149,8 @@ function renderSettingsPanel(state: State): string {
   const skipChecked = state.settings.skipAudio ? 'checked' : '';
   return `
     <div class="settings-panel">
-      <label for="api-key">Anthropic API key</label>
-      <input id="api-key" type="password" value="${escapeHTML(state.settings.apiKey)}" placeholder="sk-ant-…" autocomplete="off" />
+      <label for="api-key">DeepSeek API key</label>
+      <input id="api-key" type="password" value="${escapeHTML(state.settings.apiKey)}" placeholder="sk-…" autocomplete="off" />
       ${warn}
       ${renderDeckNameField(state)}
       <label style="display:flex; align-items:center; gap:6px; margin-top:8px;">
@@ -190,7 +190,7 @@ function renderView(state: State): string {
       const module = getLanguageModule(view.language);
       return `
         <div class="row">Logged in as user <strong>${escapeHTML(view.userId)}</strong>, course <strong>${escapeHTML(module.displayName)}</strong>.</div>
-        <div class="row">Set your Anthropic API key in Settings below to enable syncing.</div>`;
+        <div class="row">Set your DeepSeek API key in Settings below to enable syncing.</div>`;
     }
     case 'ready': {
       const module = getLanguageModule(view.language);

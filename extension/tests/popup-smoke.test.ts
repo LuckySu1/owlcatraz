@@ -142,7 +142,7 @@ describe('Popup smoke', () => {
     const popupModule = await import('../src/popup/Popup');
     await popupModule.renderPopup(document.getElementById('root'));
     const root = document.getElementById('root');
-    expect(root?.textContent).toMatch(/Set your Anthropic API key/);
+    expect(root?.textContent).toMatch(/Set your DeepSeek API key/);
     expect(root?.textContent).toMatch(/user 42/);
   });
 
@@ -155,7 +155,7 @@ describe('Popup smoke', () => {
         courseLanguage: 'el',
         error: null,
       },
-      storage: { 'settings:apiKey': 'sk-ant-stored' },
+      storage: { 'settings:apiKey': 'sk-stored' },
     });
     const popupModule = await import('../src/popup/Popup');
     await popupModule.renderPopup(document.getElementById('root'));
@@ -222,7 +222,7 @@ describe('Popup smoke', () => {
     const popupModule = await import('../src/popup/Popup');
     await popupModule.renderPopup(document.getElementById('root'));
     const root = document.getElementById('root');
-    expect(root?.textContent).toMatch(/Set your Anthropic API key/);
+    expect(root?.textContent).toMatch(/Set your DeepSeek API key/);
     expect(root?.textContent).toMatch(/French/);
   });
 
@@ -235,7 +235,7 @@ describe('Popup smoke', () => {
         courseLanguage: 'fr',
         error: null,
       },
-      storage: { 'settings:apiKey': 'sk-ant-stored' },
+      storage: { 'settings:apiKey': 'sk-stored' },
     });
     const popupModule = await import('../src/popup/Popup');
     await popupModule.renderPopup(document.getElementById('root'));
@@ -270,7 +270,7 @@ describe('Popup smoke', () => {
         courseLanguage: 'el',
         error: null,
       },
-      storage: { 'settings:apiKey': 'sk-ant-stored' },
+      storage: { 'settings:apiKey': 'sk-stored' },
     });
     const c = globalRef.chrome as unknown as { _messageHandlers: MessageHandler[] };
     const popupModule = await import('../src/popup/Popup');

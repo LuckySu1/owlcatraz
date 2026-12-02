@@ -15,12 +15,11 @@ export type {
   EnrichmentPOS,
 } from './lang/types';
 
-const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
-const ANTHROPIC_VERSION = '2023-06-01';
-const DEFAULT_MODEL = 'claude-haiku-4-5';
+const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
+const DEFAULT_MODEL = 'deepseek-flash';
 const DEFAULT_BATCH_SIZE = 100;
 const TOOL_NAME = 'record_enrichments';
-// Haiku occasionally drops an entry from the tool-call array on large batches
+// The model occasionally drops an entry from the tool-call array on large batches
 // (the LLM literature calls this "omission on long-list outputs"; observed
 // empirically with 100-item batches). Re-queuing missing items so they roll
 // into a subsequent batch lets a single retry recover them; the cap exists
@@ -37,10 +36,12 @@ const MAX_ATTEMPTS_PER_ITEM = 3;
 // v4: 'preposition' added to the pos taxonomy. Greek function words like στον/
 // στην/σε/από previously aborted the batch (no such pos) or — once the LLM
 // retried — landed as a fallback pos; re-enrich so they get the correct value.
-const CACHE_PREFIX = 'enrich:v4:';
+// v5: French requires a Chinese meaning and complete noun gender/article
+// metadata; old entries are re-enriched to avoid caching incomplete cards.
+const CACHE_PREFIX = 'enrich:v5:';
 // A full batch of 100 enrichments easily exceeds 4096 (~50-180 output tokens
 // each); 16k leaves comfortable headroom without burning quota on aborted
-// generations. Haiku 4.5 supports up to 64k.
+// generations. DeepSeek Flash supports a substantially larger output limit.
 const MAX_TOKENS = 16384;
 
 export interface Storage {
@@ -106,7 +107,10 @@ function buildToolSchema(module: LanguageModule): object {
         type: 'array',
         items: {
           type: 'object',
-          required: ['text', 'pos', 'lemma'],
+          required:
+            module.code === 'fr'
+              ? ['text', 'pos', 'lemma', 'gender', 'number', 'article', 'inflection', 'notes', 'meaningZh']
+              : ['text', 'pos', 'lemma'],
           properties: {
             text: { type: 'string', description: 'exact text of the input lexeme' },
             pos: {
@@ -144,6 +148,7 @@ function buildToolSchema(module: LanguageModule): object {
               type: ['string', 'null'],
               description: 'anything else useful for an Anki card, max ~60 chars',
             },
+            ...(module.code === 'fr' ? { meaningZh: { type: 'string', description: 'Concise, natural Chinese meaning of the French lexeme. Use simplified Chinese.' } } : {}),
           },
         },
       },
@@ -245,7 +250,7 @@ function validateEnrichment(
   // pronoun, a determiner — legitimately echoes its own surface form into the
   // article/gender field, and validating a field we're about to discard would
   // abort the whole sync over a value that never reaches Anki or the cache.
-  // (Haiku also does this for adjectives, e.g. `pos:"adjective", article:"ο"`
+  // (The model also does this for adjectives, e.g. `pos:"adjective", article:"ο"`
   // for μάλλινος.) For nouns the enums stay strict — a noun with a bogus
   // article is a real error worth surfacing.
   const isNoun = posTyped === 'noun';
@@ -286,6 +291,17 @@ function validateEnrichment(
       `enrichLexemes: enrichment for "${text}" has invalid article: ${JSON.stringify(articleRaw)}`,
     );
   }
+  // French noun cards must visibly carry grammatical gender. A null article
+  // would silently create the exact bare-word card the user wants to avoid,
+  // so reject incomplete noun metadata before it reaches the cache or Anki.
+  if (module.code === 'fr' && isNoun) {
+    if (genderRaw === null || numberRaw === null || articleRaw === null) {
+      throw new Error(
+        `enrichLexemes: French noun "${text}" must include gender, number, and an indefinite article (un/une/des)`,
+      );
+    }
+  }
+
   const inflectionRaw = v['inflection'] ?? null;
   if (inflectionRaw !== null && typeof inflectionRaw !== 'string') {
     throw new Error(`enrichLexemes: enrichment for "${text}" has invalid inflection`);
@@ -293,6 +309,10 @@ function validateEnrichment(
   const notesRaw = v['notes'] ?? null;
   if (notesRaw !== null && typeof notesRaw !== 'string') {
     throw new Error(`enrichLexemes: enrichment for "${text}" has invalid notes`);
+  }
+  const meaningZhRaw = v['meaningZh'];
+  if (module.code === 'fr' && (typeof meaningZhRaw !== 'string' || meaningZhRaw.trim().length === 0)) {
+    throw new Error(`enrichLexemes: enrichment for "${text}" is missing its Chinese meaning (meaningZh)`);
   }
   return {
     text,
@@ -306,11 +326,12 @@ function validateEnrichment(
     lemma,
     inflection: inflectionRaw,
     notes: notesRaw,
+    ...(typeof meaningZhRaw === 'string' ? { meaningZh: meaningZhRaw.trim() } : {}),
   };
 }
 
 // Truncated JSON preview of an arbitrary value, for diagnostics in structural
-// parse errors. When Haiku ignores the tool schema (e.g. wraps enrichments in
+// parse errors. When the model ignores the tool schema (e.g. wraps enrichments in
 // an object, returns prose, or emits an empty input) the failure is opaque
 // without seeing what actually came back — but the full response can be large,
 // so cap the length. Local console only; never sent anywhere.
@@ -330,58 +351,48 @@ function parseEnrichmentsResponse(
   module: LanguageModule,
 ): Enrichment[] {
   if (typeof json !== 'object' || json === null) {
-    throw new Error(`enrichLexemes: response is not an object — got ${previewJson(json)}`);
+    throw new Error(`enrichLexemes: DeepSeek response is not an object — got ${previewJson(json)}`);
   }
   const obj = json as Record<string, unknown>;
-  // Surface truncation as a clear error before attempting to parse a tool_use
-  // block whose `input` JSON may be cut off mid-object — otherwise the user
-  // sees a confusing "missing required field" failure.
-  if (obj['stop_reason'] === 'max_tokens') {
-    throw new Error(
-      'enrichLexemes: response truncated (stop_reason=max_tokens). Raise MAX_TOKENS or reduce batchSize.',
-    );
+  const choices = obj['choices'];
+  if (!Array.isArray(choices) || choices.length === 0 || typeof choices[0] !== 'object' || choices[0] === null) {
+    throw new Error(`enrichLexemes: DeepSeek response has no choices — ${previewJson(obj)}`);
   }
-  const content = obj['content'];
-  if (!Array.isArray(content)) {
-    throw new Error(`enrichLexemes: response.content is not an array — got ${previewJson(obj)}`);
+  const choice = choices[0] as Record<string, unknown>;
+  if (choice['finish_reason'] === 'length') {
+    throw new Error('enrichLexemes: DeepSeek response was truncated. Reduce batch size and retry.');
+  }
+  const message = choice['message'];
+  if (typeof message !== 'object' || message === null) {
+    throw new Error(`enrichLexemes: DeepSeek response has no assistant message — ${previewJson(choice)}`);
+  }
+  const toolCalls = (message as Record<string, unknown>)['tool_calls'];
+  if (!Array.isArray(toolCalls)) {
+    throw new Error(`enrichLexemes: DeepSeek returned no function tool call — ${previewJson(message)}`);
   }
   let toolInput: unknown;
-  for (const block of content) {
-    if (typeof block !== 'object' || block === null) continue;
-    const b = block as Record<string, unknown>;
-    if (b['type'] === 'tool_use' && b['name'] === TOOL_NAME) {
-      toolInput = b['input'];
-      break;
-    }
-  }
-  if (toolInput === undefined) {
-    // Include the block types so a text-only refusal ("I can't help with…") or
-    // a wrong tool name is visible rather than just "no tool_use block".
-    const blockTypes = content
-      .map((b) =>
-        typeof b === 'object' && b !== null ? (b as Record<string, unknown>)['type'] : typeof b,
-      )
-      .join(', ');
-    throw new Error(
-      `enrichLexemes: response contained no tool_use block for "${TOOL_NAME}" (blocks: [${String(blockTypes)}]) — ${previewJson(content)}`,
-    );
+  for (const call of toolCalls) {
+    if (typeof call !== 'object' || call === null) continue;
+    const fn = (call as Record<string, unknown>)['function'];
+    if (typeof fn !== 'object' || fn === null) continue;
+    const f = fn as Record<string, unknown>;
+    if (f['name'] !== TOOL_NAME || typeof f['arguments'] !== 'string') continue;
+    try { toolInput = JSON.parse(f['arguments']) as unknown; }
+    catch (cause) { throw new Error('enrichLexemes: DeepSeek function arguments are not valid JSON', { cause }); }
+    break;
   }
   if (typeof toolInput !== 'object' || toolInput === null) {
-    throw new Error(
-      `enrichLexemes: tool_use.input is not an object — got ${previewJson(toolInput)}`,
-    );
+    throw new Error(`enrichLexemes: DeepSeek response did not call ${TOOL_NAME} — ${previewJson(toolCalls)}`);
   }
   const arr = (toolInput as Record<string, unknown>)['enrichments'];
   if (!Array.isArray(arr)) {
-    throw new Error(
-      `enrichLexemes: tool_use.input.enrichments is not an array — got ${previewJson(toolInput)}`,
-    );
+    throw new Error(`enrichLexemes: function arguments have no enrichments array — ${previewJson(toolInput)}`);
   }
   const inputTexts = new Set(inputs.map((i) => i.lexeme.text));
   return arr.map((item) => validateEnrichment(item, inputTexts, module));
 }
 
-async function callAnthropic(
+async function callDeepSeek(
   inputs: EnrichmentInput[],
   options: EnrichOptions,
 ): Promise<Enrichment[]> {
@@ -396,45 +407,56 @@ async function callAnthropic(
   }));
 
   const userContent =
-    'Examples (input followed by the tool input you would record):\n' +
+    'Examples (input followed by the function arguments you should return):\n' +
     module.enrichment.fewShot
-      .map(
-        (ex, n) =>
-          `Example ${String(n + 1)}:\n  Input: ${JSON.stringify(ex.input)}\n  Tool input: ${JSON.stringify(ex.output)}`,
+      .map((ex, n) =>
+        `Example ${String(n + 1)}:\n  Input: ${JSON.stringify(ex.input)}\n  Function arguments: ${JSON.stringify(ex.output)}`,
       )
       .join('\n') +
     '\n\nLexemes to enrich (call record_enrichments once with one entry per lexeme):\n' +
     JSON.stringify(lexemesPayload);
 
+  const systemPrompt = module.enrichment.systemPrompt + (module.code === 'fr'
+    ? '\n\nAdditional requirement: For EVERY French lexeme, return meaningZh: a concise and accurate Simplified Chinese meaning based on the supplied translations and French usage. Keep it short; do not return English.'
+    : '');
   const body = {
     model,
     max_tokens: MAX_TOKENS,
-    system: module.enrichment.systemPrompt,
+    temperature: 0.1,
+    // DeepSeek defaults to thinking mode. A named tool_choice is rejected
+    // with HTTP 400 in thinking mode, so explicitly disable it for this
+    // deterministic structured-output request.
+    thinking: { type: 'disabled' },
+    stream: false,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
     tools: [
       {
-        name: TOOL_NAME,
-        description: module.enrichment.toolDescription,
-        input_schema: buildToolSchema(module),
+        type: 'function',
+        function: {
+          name: TOOL_NAME,
+          description: module.enrichment.toolDescription,
+          parameters: buildToolSchema(module),
+        },
       },
     ],
-    tool_choice: { type: 'tool', name: TOOL_NAME },
-    messages: [{ role: 'user', content: userContent }],
+    tool_choice: { type: 'function', function: { name: TOOL_NAME } },
   };
 
-  const response = await f(ANTHROPIC_URL, {
+  const response = await f(DEEPSEEK_URL, {
     method: 'POST',
     headers: {
-      'x-api-key': options.apiKey,
-      'anthropic-version': ANTHROPIC_VERSION,
+      Authorization: `Bearer ${options.apiKey}`,
       'content-type': 'application/json',
-      'anthropic-dangerous-direct-browser-access': 'true',
     },
     body: JSON.stringify(body),
   });
 
   if (!response.ok) {
     const errBody = await readErrorBody(response);
-    throw new Error(`enrichLexemes API call failed: HTTP ${String(response.status)} — ${errBody}`);
+    throw new Error(`DeepSeek API call failed: HTTP ${String(response.status)} — ${errBody}`);
   }
 
   const json: unknown = await response.json();
@@ -460,7 +482,7 @@ export async function enrichLexemes(
   const passThrough = new Map<number, Enrichment>();
   const remainders: { idx: number; input: EnrichmentInput }[] = [];
   for (const [i, input] of inputs.entries()) {
-    const synth = synthesizeFromMorphology(input);
+    const synth = langCode === 'fr' ? null : synthesizeFromMorphology(input);
     if (synth) passThrough.set(i, synth);
     else remainders.push({ idx: i, input });
   }
@@ -477,7 +499,7 @@ export async function enrichLexemes(
     const key = remainderKeys[i];
     if (key === undefined) continue;
     const entry = stored[key];
-    if (entry !== undefined && isCacheEntry(entry)) {
+    if (entry !== undefined && isCacheEntry(entry) && (langCode !== 'fr' || typeof entry.enrichment.meaningZh === 'string')) {
       cached.set(r.idx, entry.enrichment);
     } else {
       pending.push({ idx: r.idx, key, input: r.input });
@@ -500,7 +522,7 @@ export async function enrichLexemes(
     for (const p of batch) {
       attempts.set(p.idx, (attempts.get(p.idx) ?? 0) + 1);
     }
-    const enrichments = await callAnthropic(
+    const enrichments = await callDeepSeek(
       batch.map((p) => p.input),
       options,
     );

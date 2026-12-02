@@ -49,7 +49,7 @@ export default defineManifest({
     // (and maybeStoreAudio logs to the service-worker console) — check those
     // after a sync if audio stops working.
     'https://d1vq87e9lcf771.cloudfront.net/*',
-    'https://api.anthropic.com/*',
+    'https://api.deepseek.com/*',
     'http://127.0.0.1:8765/*',
   ],
   // Pre-sized icons at every density Chrome requests, so it never has to

@@ -226,6 +226,7 @@ const FEW_SHOT: readonly FewShot[] = [
       lemma: 'information',
       inflection: null,
       notes: null,
+      meaningZh: '信息',
     },
   },
   {
@@ -254,6 +255,7 @@ const FEW_SHOT: readonly FewShot[] = [
       lemma: 'eau',
       inflection: null,
       notes: null,
+      meaningZh: '水',
     },
   },
   {
@@ -280,6 +282,7 @@ const FEW_SHOT: readonly FewShot[] = [
       lemma: 'finir',
       inflection: 'past participle of finir',
       notes: null,
+      meaningZh: '完成了',
     },
   },
   {
@@ -310,6 +313,7 @@ const FEW_SHOT: readonly FewShot[] = [
       lemma: 'secrétaire',
       inflection: null,
       notes: 'épicène : un/une secrétaire',
+      meaningZh: '秘书',
     },
   },
   {
@@ -336,6 +340,7 @@ const FEW_SHOT: readonly FewShot[] = [
       lemma: 'se garer',
       inflection: null,
       notes: 'reflexive verb: "to park (a vehicle)"',
+      meaningZh: '停车',
     },
   },
 ];

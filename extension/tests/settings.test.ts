@@ -18,12 +18,12 @@ describe('loadSettings', () => {
 
   it('merges stored partial values with defaults', async () => {
     const storage = memoryStorage({
-      [KEY_API_KEY]: 'sk-ant-stored',
+      [KEY_API_KEY]: 'sk-stored',
       [KEY_SKIP_AUDIO]: true,
       // decks intentionally absent — should default to {}.
     });
     const settings = await loadSettings(storage);
-    expect(settings.apiKey).toBe('sk-ant-stored');
+    expect(settings.apiKey).toBe('sk-stored');
     expect(settings.deckNames).toEqual({});
     expect(settings.skipAudio).toBe(true);
   });
@@ -112,20 +112,20 @@ describe('loadSettings — legacy migration', () => {
 describe('saveSettings', () => {
   it('writes only the keys you pass', async () => {
     const storage = memoryStorage();
-    await saveSettings(storage, { apiKey: 'sk-ant-foo' });
+    await saveSettings(storage, { apiKey: 'sk-foo' });
     const stored = await storage.get([KEY_API_KEY, KEY_DECKS, KEY_SKIP_AUDIO]);
     expect(Object.keys(stored).sort()).toEqual([KEY_API_KEY]);
-    expect(stored[KEY_API_KEY]).toBe('sk-ant-foo');
+    expect(stored[KEY_API_KEY]).toBe('sk-foo');
   });
 
   it('does not clobber existing deckNames when only apiKey is saved', async () => {
     const storage = memoryStorage({
       [KEY_DECKS]: { el: 'Duolingo::Greek::Custom' },
     });
-    await saveSettings(storage, { apiKey: 'sk-ant-foo' });
+    await saveSettings(storage, { apiKey: 'sk-foo' });
     const settings = await loadSettings(storage);
     expect(settings.deckNames).toEqual({ el: 'Duolingo::Greek::Custom' });
-    expect(settings.apiKey).toBe('sk-ant-foo');
+    expect(settings.apiKey).toBe('sk-foo');
   });
 
   it('overwrites the whole deckNames map when one is provided', async () => {
@@ -158,14 +158,14 @@ describe('validateApiKey', () => {
   });
 
   it('returns ok=true with no warning for a well-formed key', () => {
-    const r = validateApiKey('sk-ant-anything');
+    const r = validateApiKey('sk-anything');
     expect(r.ok).toBe(true);
     expect(r.warning).toBeUndefined();
   });
 
-  it('returns ok=true with a warning for keys missing the sk-ant- prefix', () => {
+  it('returns ok=true with a warning for keys missing the sk- prefix', () => {
     const r = validateApiKey('not-a-key');
     expect(r.ok).toBe(true);
-    expect(r.warning).toMatch(/sk-ant-/);
+    expect(r.warning).toMatch(/sk-/);
   });
 });

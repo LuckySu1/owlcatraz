@@ -46,6 +46,7 @@ export interface Enrichment {
   lemma: string;
   inflection: string | null;
   notes: string | null;
+  meaningZh?: string;
 }
 
 export interface FewShot {
@@ -57,7 +58,7 @@ export interface FewShot {
 }
 
 export interface EnrichmentConfig {
-  // Sent as the Anthropic `system` parameter. Should establish the linguistic
+  // Sent as the LLM system prompt. Should establish the linguistic
   // role and lemma/article/gender conventions for this language.
   systemPrompt: string;
   // Tool description shown in the tool definition, e.g. "Record grammatical

@@ -312,6 +312,55 @@ describe('formatPOS', () => {
   });
 });
 
+describe('French note type — French → Chinese', () => {
+  it('creates one card with the article-prefixed French front and Chinese back', async () => {
+    const createdModels: Record<string, unknown>[] = [];
+    const addedNotes: Record<string, unknown>[] = [];
+    const { fetchImpl } = mockAnki({
+      version: () => 6,
+      deckNames: () => [],
+      createDeck: () => null,
+      modelNames: () => [],
+      createModel: (params) => { createdModels.push(params); return null; },
+      findNotes: () => [],
+      addNotes: (params) => {
+        const payload = params['notes'];
+        if (Array.isArray(payload) && typeof payload[0] === 'object' && payload[0] !== null) {
+          addedNotes.push(payload[0] as Record<string, unknown>);
+        }
+        return [12345];
+      },
+    });
+
+    const result = await syncToAnki([
+      {
+        lexeme: lex({ text: 'maison', translations: ['house'] }),
+        enrichment: enr({
+          text: 'maison', pos: 'noun', gender: 'f', number: 'singular',
+          article: 'une', lemma: 'maison', meaningZh: '房子；住宅',
+        }),
+        language: 'fr',
+      },
+    ], { deckName: 'Duolingo::French', skipAudio: true, fetchImpl });
+
+    expect(result.added).toBe(1);
+    const createdModel = createdModels[0];
+    if (createdModel === undefined) throw new Error('French note type was not created');
+    const model = createdModel as unknown as { modelName: string; cardTemplates: { Name: string; Front: string; Back: string }[] };
+    expect(model.modelName).toBe('Owlcatraz French');
+    expect(model.cardTemplates).toHaveLength(1);
+    expect(model.cardTemplates[0]?.Name).toBe('French → Chinese');
+    expect(model.cardTemplates[0]?.Front).toContain('{{TargetWithArticle}}');
+    expect(model.cardTemplates[0]?.Back).toContain('{{English}}');
+    const addedNote = addedNotes[0];
+    if (addedNote === undefined) throw new Error('French Anki note was not added');
+    const note = addedNote as unknown as { modelName: string; fields: Record<string, string> };
+    expect(note.modelName).toBe('Owlcatraz French');
+    expect(note.fields['TargetWithArticle']).toBe('une maison');
+    expect(note.fields['English']).toBe('房子；住宅');
+  });
+});
+
 describe('syncToAnki — happy path', () => {
   it('runs the full version → ensure → store-media → addNotes sequence', async () => {
     const notes: NoteData[] = [

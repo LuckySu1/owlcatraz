@@ -9,14 +9,16 @@
 
 **Owlcatraz — export your Duolingo vocabulary to an Anki deck.**
 
+For French, cards show the complete form with its indefinite article (for example, `une maison`) on the front and a Simplified Chinese meaning on the back. Each French note type creates one card direction only.
+
 ## What it does
 
 Owlcatraz is a Chrome (MV3) extension that reads your own learned-vocabulary
 list from your logged-in Duolingo session and writes it as notes into a
 local [Anki](https://apps.ankiweb.net/) deck via the
 [AnkiConnect](https://github.com/FooSoft/anki-connect) add-on. The whole
-flow runs in your browser: Duolingo fetch, grammatical enrichment (via the
-Anthropic API using your own key), and the AnkiConnect write. The data
+flow runs in your browser: Duolingo fetch, French grammatical enrichment and Chinese gloss generation (via the
+DeepSeek API using your own key), and the AnkiConnect write. The data
 and sync layers are language-agnostic; the morphology and enrichment
 layers are course-specific, and the extension currently supports the
 **Greek** and **French** courses. Additional courses are on the roadmap.
@@ -106,7 +108,7 @@ for the preview build to finish before loading it.
 
 1. The Owlcatraz toolbar icon appears. Click it on any tab where you are
    logged in to duolingo.com.
-2. Open **Settings**, paste your Anthropic API key (used for grammatical
+2. Open **Settings**, paste your DeepSeek API key (used for grammatical
    enrichment — gender, part-of-speech, inflection notes), optionally
    adjust the Anki deck name, and **Save**.
 3. Start [Anki](https://apps.ankiweb.net/) with the
@@ -117,14 +119,19 @@ for the preview build to finish before loading it.
 Re-running **Sync to Anki** is safe — duplicate notes are detected via a
 preflight pass and skipped without re-fetching audio.
 
+French uses a dedicated `Owlcatraz French` Anki note type to keep its single
+French → Chinese card separate from the Greek note type. French notes created
+by an older version under `Duolingo Word` are not automatically migrated;
+those older notes remain in Anki until you remove or archive them yourself.
+
 > **When the Web Store release lands:** the published build will have a
 > different extension ID than the unpacked builds above (both of which share a
 > pinned ID), and Chrome scopes `chrome.storage.local` per extension ID. So
 > your settings and the
 > grammatical-enrichment cache (the API key and the per-word LLM results) will
 > **not** carry over automatically when you switch to the Store version —
-> you'll re-enter your Anthropic API key once, and the enrichment cache
-> rebuilds itself on the next sync (re-calling the Anthropic API for words it
+> you'll re-enter your DeepSeek API key once, and the enrichment cache
+> rebuilds itself on the next sync (re-calling the DeepSeek API for words it
 > had previously cached). The Anki deck itself is unaffected; it lives in Anki,
 > not in the extension.
 
@@ -144,19 +151,19 @@ The extension makes outbound network requests only to:
   the Anki note. The exact subdomain is pinned in the manifest's
   `host_permissions` and lives in [`extension/manifest.config.ts`](./extension/manifest.config.ts);
   URLs come directly from the Duolingo API response.
-- **`api.anthropic.com`** — to call Claude Haiku for grammatical
-  enrichment (gender, inflection notes, English glosses). This uses
-  *your* Anthropic API key, which you provide in the extension's
-  Settings panel; calls are billed to your Anthropic account and the
+- **`api.deepseek.com`** — to call DeepSeek Flash for grammatical
+  enrichment (gender, inflection notes, Chinese meanings). This uses
+  *your* DeepSeek API key, which you provide in the extension's
+  Settings panel; calls are billed to your DeepSeek account and the
   prompt/response data is governed by
-  [Anthropic's privacy policy](https://www.anthropic.com/legal/privacy).
-  If you would rather not send your vocabulary to Anthropic, simply
+  DeepSeek's applicable privacy policy.
+  If you would rather not send your vocabulary to DeepSeek, simply
   don't configure the key — the extension will refuse to sync until a
   key is present.
 - **`127.0.0.1:8765`** — your local Anki + AnkiConnect endpoint, on
   loopback. Nothing leaves your machine.
 
-The Anthropic API key, Anki deck name, and enrichment cache are stored
+The DeepSeek API key, Anki deck name, and enrichment cache are stored
 in `chrome.storage.local` — i.e. on your local Chrome profile. They are
 not synced to your Google account.
 
@@ -222,7 +229,7 @@ users don't need any of it.
 - [`fixtures/`](./fixtures/) — synthesized lexeme pages and a minimal
   profile (~50 basic Greek words at the root, plus ~50 French words under
   [`fixtures/fr/`](./fixtures/fr/), all drawn from general public-domain
-  vocabulary) used to drive the 221-test offline suite.
+  vocabulary) used to drive the offline test suite.
 - [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) — typecheck,
   lint, format-check, test, and build on every PR and on push to `main`.
 
@@ -241,13 +248,12 @@ users don't need any of it.
 
 ### End-to-end smoke test
 
-The 221-test offline suite (`pnpm test`) covers the data, morphology,
+The offline suite (`pnpm test`) covers the data, morphology,
 enrichment, sync orchestration, and popup-render layers. The live
 Duolingo API and AnkiConnect interactions can only be exercised against
 a real Chrome profile and a running Anki + AnkiConnect. The smoke test
-below assumes **Greek** is your active Duolingo course; a **French**
-course works identically — the popup shows course `fr` and the default
-deck is `Duolingo::French`. Smoke-test steps:
+below assumes **French** is your active Duolingo course. The popup
+shows course `fr` and the default deck is `Duolingo::French`. Smoke-test steps:
 
 1. `cd extension && pnpm build`.
 2. Open `chrome://extensions` in a Chrome window where you are signed in
@@ -258,26 +264,27 @@ deck is `Duolingo::French`. Smoke-test steps:
    console should be empty on a fresh load.
 5. Logged-out check: open an Incognito window (with extensions enabled)
    and click the icon. Should say "Please log in at duolingo.com".
-6. Confirm Greek is the active Duolingo course on duolingo.com.
-7. Click the icon. The popup should show your userId and "course `el`".
-8. Open **Settings**, paste your Anthropic API key (`sk-ant-…`),
-   optionally adjust the deck name (default `Duolingo::Greek`), Save.
+6. Confirm French is the active Duolingo course on duolingo.com.
+7. Click the icon. The popup should show your userId and "course `fr`".
+8. Open **Settings**, paste your DeepSeek API key (`sk-…`),
+   optionally adjust the deck name (default `Duolingo::French`), Save.
 9. Reopen the popup — the API key should round-trip back.
 10. Start Anki with the AnkiConnect add-on enabled.
 11. Click **Sync to Anki**. Progress should stream through five steps
     (session read → profile lookup → lexeme fetch → enrichment →
     AnkiConnect write).
 12. On completion, the stats table reports words fetched, enriched,
-    added, skipped, audio stored, audio failed. In Anki, the deck
-    contains notes with English, Target, Lemma, POS, Inflection, Notes,
-    Audio populated; audio plays on the Recognition back side.
+    added, skipped, audio stored, audio failed. In Anki, each French
+    note creates exactly one card: its front shows the article-prefixed
+    French form (for example, `une maison`), and its back shows the Chinese
+    meaning. Audio is retained when available.
 13. Click **Sync again**. Second run reports everything as duplicates
     and finishes in seconds (the preflight skips re-fetching audio for
     known notes).
 
 If anything misbehaves, check the service-worker console (it captures
 `syncError` text plus any per-URL audio-fetch warnings) and verify the
-Anthropic API key.
+DeepSeek API key.
 
 ### Roadmap
 

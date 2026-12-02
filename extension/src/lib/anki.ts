@@ -3,6 +3,7 @@ import type { Enrichment, EnrichmentGender, EnrichmentNumber } from './enrich';
 
 const DEFAULT_ANKI_URL = 'http://127.0.0.1:8765';
 const DEFAULT_MODEL_NAME = 'Duolingo Word';
+const FRENCH_MODEL_NAME = 'Owlcatraz French';
 const ANKI_CONNECT_VERSION = 6;
 const NOTE_TAGS_BASE = 'duolingo';
 const AUDIO_FILENAME_PREFIX = 'duolingo_';
@@ -24,7 +25,10 @@ const AUDIO_FILENAME_PREFIX = 'duolingo_';
 // field rewritten in place via the heal path; identity lookup now keys
 // off the stable (Language, Target) fields, so LLM lemma drift no longer
 // orphans previously-synced cards.
-const BUILD_VERSION = 4;
+// v6: French uses its dedicated one-card French → Chinese note type. Bump
+// so any notes created by the earlier development build are healed with the
+// French article/Chinese meaning fields and current card template.
+const BUILD_VERSION = 6;
 const BUILD_TAG_PREFIX = 'owlcatraz:build:';
 const BUILD_TAG_CURRENT = `${BUILD_TAG_PREFIX}${String(BUILD_VERSION)}`;
 
@@ -83,7 +87,7 @@ interface CardTemplate {
   Back: string;
 }
 
-const CARD_TEMPLATES: readonly CardTemplate[] = [
+const GENERAL_CARD_TEMPLATES: readonly CardTemplate[] = [
   {
     Name: 'Recognition',
     // Typing prompt is the article-prefixed form so the learner internalizes
@@ -113,6 +117,21 @@ const CARD_TEMPLATES: readonly CardTemplate[] = [
 {{#Notes}}<div class="notes">{{Notes}}</div>{{/Notes}}`,
   },
 ];
+
+const FRENCH_CARD_TEMPLATES: readonly CardTemplate[] = [
+  {
+    Name: 'French → Chinese',
+    Front: `<div class="target-large">{{TargetWithArticle}}</div>
+<div class="audio">{{Audio}}</div>`,
+    Back: `{{FrontSide}}
+<hr>
+<div class="english">{{English}}</div>`,
+  },
+];
+
+function templatesForModel(modelName: string): readonly CardTemplate[] {
+  return modelName === FRENCH_MODEL_NAME ? FRENCH_CARD_TEMPLATES : GENERAL_CARD_TEMPLATES;
+}
 
 const GENDER_ABBR: Record<EnrichmentGender, string> = {
   m: 'masc.',
@@ -221,6 +240,7 @@ export async function ensureDeck(deckName: string, options: InvokeOptions): Prom
 }
 
 export async function ensureNoteType(modelName: string, options: InvokeOptions): Promise<void> {
+  const templatesForThisModel = templatesForModel(modelName);
   const names = await ankiInvoke<string[]>('modelNames', {}, options);
   if (Array.isArray(names) && names.includes(modelName)) {
     // Pre-existing model — verify its field shape matches the schema this
@@ -247,7 +267,7 @@ export async function ensureNoteType(modelName: string, options: InvokeOptions):
     const stored = storedRaw as Record<string, { Front?: string; Back?: string }> | null;
     let templatesMatch = stored !== null && typeof stored === 'object';
     if (templatesMatch && stored !== null) {
-      for (const t of CARD_TEMPLATES) {
+      for (const t of templatesForThisModel) {
         const have = stored[t.Name];
         if (!have || have.Front !== t.Front || have.Back !== t.Back) {
           templatesMatch = false;
@@ -257,7 +277,7 @@ export async function ensureNoteType(modelName: string, options: InvokeOptions):
     }
     if (!templatesMatch) {
       const templates: Record<string, { Front: string; Back: string }> = {};
-      for (const t of CARD_TEMPLATES) templates[t.Name] = { Front: t.Front, Back: t.Back };
+      for (const t of templatesForThisModel) templates[t.Name] = { Front: t.Front, Back: t.Back };
       await ankiInvoke('updateModelTemplates', { model: { name: modelName, templates } }, options);
     }
     return;
@@ -269,7 +289,7 @@ export async function ensureNoteType(modelName: string, options: InvokeOptions):
       inOrderFields: NOTE_TYPE_FIELDS,
       css: NOTE_TYPE_CSS,
       isCloze: false,
-      cardTemplates: CARD_TEMPLATES,
+      cardTemplates: templatesForThisModel,
     },
     options,
   );
@@ -329,7 +349,9 @@ function buildFields(
   // Recognition card shows English on the front, so any Greek-language hint
   // (morpheme breakdown, root words, etc.) appended here would leak the
   // answer the learner is being asked to type.
-  const english = lexeme.translations.join(' / ');
+  const english = language === 'fr'
+    ? (enrichment.meaningZh ?? lexeme.translations.join(' / '))
+    : lexeme.translations.join(' / ');
   const targetWithArticle =
     enrichment.article !== null ? `${enrichment.article} ${lexeme.text}` : lexeme.text;
   const fields: Record<string, string> = {
@@ -499,7 +521,7 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
   };
   const ankiUrl = options.ankiUrl ?? DEFAULT_ANKI_URL;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const modelName = options.modelName ?? DEFAULT_MODEL_NAME;
+  const modelName = options.modelName ?? (notes[0]?.language === 'fr' ? FRENCH_MODEL_NAME : DEFAULT_MODEL_NAME);
   const invokeOpts: InvokeOptions = { ankiUrl, fetchImpl };
 
   const version = await ankiInvoke<unknown>('version', {}, invokeOpts);
@@ -700,7 +722,8 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
 export const __test = {
   NOTE_TYPE_FIELDS,
   NOTE_TYPE_CSS,
-  CARD_TEMPLATES,
+  CARD_TEMPLATES: GENERAL_CARD_TEMPLATES,
+  FRENCH_CARD_TEMPLATES,
   DEFAULT_MODEL_NAME,
   DEFAULT_ANKI_URL,
   BUILD_VERSION,

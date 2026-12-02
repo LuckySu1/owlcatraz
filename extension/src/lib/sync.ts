@@ -179,6 +179,7 @@ export async function runFullSync(config: SyncConfig): Promise<FullSyncResult> {
   const audioFetch = config.audioFetchImpl ?? config.fetchImpl;
   const ankiResult = await syncToAnki(notes, {
     deckName: config.deckName,
+    ...(config.language === 'fr' ? { modelName: 'Owlcatraz French' } : {}),
     fetchImpl: ankiFetch,
     audioFetchImpl: audioFetch,
     skipAudio: config.skipAudio,
