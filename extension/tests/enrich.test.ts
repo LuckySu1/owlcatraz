@@ -957,12 +957,20 @@ describe('enrichLexemes — validation', () => {
     ).resolves.toHaveLength(1);
   });
 
-  it('throws when the response has no tool_use block', async () => {
+  it('throws when the response has no function tool call', async () => {
     const fetchImpl = vi.fn(
       async () =>
-        new Response(JSON.stringify({ content: [{ type: 'text', text: 'no tool used' }] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { role: 'assistant', content: 'no tool used' },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
     ) as unknown as typeof fetch;
     await expect(
       enrichLexemes([needsLlm('γράφω')], {
@@ -971,10 +979,10 @@ describe('enrichLexemes — validation', () => {
         storage: memoryStorage(),
         fetchImpl,
       }),
-    ).rejects.toThrow(/no tool_use block/);
+    ).rejects.toThrow(/returned no function tool call/);
   });
 
-  it('includes the offending tool input when enrichments is not an array (diagnostic)', async () => {
+  it('includes the offending function arguments when enrichments is not an array (diagnostic)', async () => {
     // Regression: when DeepSeek ignores the schema (here it wraps the result in an
     // object instead of an array), the structural error must surface WHAT came
     // back so the failure is diagnosable from the service-worker console rather
@@ -983,11 +991,24 @@ describe('enrichLexemes — validation', () => {
       async () =>
         new Response(
           JSON.stringify({
-            content: [
+            choices: [
               {
-                type: 'tool_use',
-                name: 'record_enrichments',
-                input: { enrichments: { unexpected: 'object-instead-of-array' } },
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      id: 'call_bad_shape',
+                      type: 'function',
+                      function: {
+                        name: 'record_enrichments',
+                        arguments: JSON.stringify({
+                          enrichments: { unexpected: 'object-instead-of-array' },
+                        }),
+                      },
+                    },
+                  ],
+                },
               },
             ],
           }),
@@ -1001,23 +1022,35 @@ describe('enrichLexemes — validation', () => {
         storage: memoryStorage(),
         fetchImpl,
       }),
-    ).rejects.toThrow(/enrichments is not an array.*object-instead-of-array/s);
+    ).rejects.toThrow(/function arguments have no enrichments array.*object-instead-of-array/s);
   });
 
-  it('throws a specific truncation error when stop_reason=max_tokens', async () => {
-    // Even though the tool_use block looks well-formed here, the dedicated
-    // truncation check should fire *before* we hand the (potentially partial)
-    // input to validateEnrichment, so the user gets an actionable error.
+  it('throws a specific truncation error when finish_reason=length', async () => {
+    // The OpenAI-compatible response uses finish_reason="length" when the
+    // completion is truncated. The truncation check must fire before parsing
+    // incomplete function arguments.
     const fetchImpl = vi.fn(
       async () =>
         new Response(
           JSON.stringify({
-            stop_reason: 'max_tokens',
-            content: [
+            choices: [
               {
-                type: 'tool_use',
-                name: 'record_enrichments',
-                input: { enrichments: [{ text: 'γράφω', pos: 'verb', lemma: 'γράφω' }] },
+                finish_reason: 'length',
+                message: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      id: 'call_truncated',
+                      type: 'function',
+                      function: {
+                        name: 'record_enrichments',
+                        arguments: JSON.stringify({
+                          enrichments: [{ text: 'γράφω', pos: 'verb', lemma: 'γράφω' }],
+                        }),
+                      },
+                    },
+                  ],
+                },
               },
             ],
           }),
@@ -1031,8 +1064,10 @@ describe('enrichLexemes — validation', () => {
         storage: memoryStorage(),
         fetchImpl,
       }),
-    ).rejects.toThrow(/truncated.*max_tokens/);
+    ).rejects.toThrow(/DeepSeek response was truncated/);
   });
+});
+ 
 });
 
 describe('enrichLexemes — API errors', () => {
