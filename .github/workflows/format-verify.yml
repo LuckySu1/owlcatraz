@@ -2,13 +2,13 @@ name: Format and verify feature branch
 
 on:
   push:
-    branches: [deepseek-anki]
+    branches: [deepseek-anki, reliable-sync]
 
 permissions:
   contents: write
 
 concurrency:
-  group: format-verify-deepseek-anki
+  group: format-verify-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: deepseek-anki
+          ref: ${{ github.ref_name }}
 
       - uses: pnpm/action-setup@v6
         with:
@@ -45,7 +45,7 @@ jobs:
           git add extension
           if ! git diff --cached --quiet; then
             git commit -m "style: format resumable sync changes"
-            git push origin HEAD:deepseek-anki
+            git push origin HEAD:$GITHUB_REF_NAME
           fi
 
       - run: pnpm typecheck
@@ -54,15 +54,15 @@ jobs:
       - run: pnpm coverage
       - run: pnpm build
         env:
-          VERSION: 0.2.0
-          VERSION_NAME: 0.2.0-resumable
+          VERSION: 0.3.0
+          VERSION_NAME: 0.3.0-reliable-sync
 
       - name: Package extension
         run: |
-          (cd dist && zip -qr ../owlcatraz-resumable-anki.zip . -x '*.map')
+          (cd dist && zip -qr ../owlcatraz-reliable-sync.zip . -x '*.map')
 
       - uses: actions/upload-artifact@v7
         with:
-          name: owlcatraz-resumable-anki
-          path: extension/owlcatraz-resumable-anki.zip
+          name: owlcatraz-reliable-sync
+          path: extension/owlcatraz-reliable-sync.zip
           if-no-files-found: error

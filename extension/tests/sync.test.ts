@@ -156,7 +156,10 @@ function routedFetch(opts: RouteOptions): RoutedFetch {
               'Inflection',
               'Notes',
               'Audio',
+              ...(body.params['modelName'] === 'Owlcatraz French' ? ['AudioTTS'] : []),
             ]);
+          case 'modelFieldAdd':
+            return ankiOk(null);
           case 'createModel':
             return ankiOk(null);
           case 'storeMediaFile':

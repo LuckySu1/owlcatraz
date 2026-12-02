@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, deepseek-anki]
+    branches: [main, deepseek-anki, reliable-sync]
   pull_request:
     branches: [main]
 

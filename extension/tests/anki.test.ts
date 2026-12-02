@@ -312,6 +312,32 @@ describe('formatPOS', () => {
   });
 });
 
+describe('French note type migration', () => {
+  it('appends AudioTTS to an older French note type without deleting the original Audio field', async () => {
+    let fields = [...__test.NOTE_TYPE_FIELDS] as string[];
+    let addFieldCalls = 0;
+    const { fetchImpl } = mockAnki({
+      modelNames: () => ['Owlcatraz French'],
+      modelFieldNames: () => fields,
+      modelFieldAdd: (params) => {
+        expect(params).toEqual({ modelName: 'Owlcatraz French', fieldName: 'AudioTTS' });
+        addFieldCalls += 1;
+        fields = [...fields, 'AudioTTS'];
+        return null;
+      },
+      modelTemplates: () => ({ 'French → Chinese': { Front: 'old', Back: 'old' } }),
+      updateModelTemplates: (params) => {
+        const payload = params as { model: { templates: Record<string, { Front: string; Back: string }> } };
+        expect(payload.model.templates['French → Chinese']?.Front).toContain('{{AudioTTS}}');
+        return null;
+      },
+    });
+    await ensureNoteType('Owlcatraz French', { fetchImpl });
+    expect(addFieldCalls).toBe(1);
+    expect(fields).toEqual(__test.FRENCH_NOTE_TYPE_FIELDS);
+  });
+});
+
 describe('French note type — French → Chinese', () => {
   it('creates one card with the article-prefixed French front and Chinese back', async () => {
     const createdModels: Record<string, unknown>[] = [];
@@ -365,6 +391,10 @@ describe('French note type — French → Chinese', () => {
     expect(model.cardTemplates).toHaveLength(1);
     expect(model.cardTemplates[0]?.Name).toBe('French → Chinese');
     expect(model.cardTemplates[0]?.Front).toContain('{{TargetWithArticle}}');
+    expect(model.cardTemplates[0]?.Front).toContain('{{Audio}}');
+    expect(model.cardTemplates[0]?.Front).toContain('{{AudioTTS}}');
+    expect(model.cardTemplates[0]?.Front).toContain('原声');
+    expect(model.cardTemplates[0]?.Front).toContain('TTS');
     expect(model.cardTemplates[0]?.Back).toContain('{{English}}');
     const addedNote = addedNotes[0];
     if (addedNote === undefined) throw new Error('French Anki note was not added');
@@ -372,6 +402,8 @@ describe('French note type — French → Chinese', () => {
     expect(note.modelName).toBe('Owlcatraz French');
     expect(note.fields['TargetWithArticle']).toBe('une maison');
     expect(note.fields['English']).toBe('房子；住宅');
+    expect(note.fields['Audio']).toBe('');
+    expect(note.fields['AudioTTS']).toBe('');
   });
 });
 
@@ -419,6 +451,7 @@ describe('syncToAnki — happy path', () => {
     let storeMediaCount = 0;
     let storeMediaPayload: Record<string, unknown> | null = null;
     let addNotesPayload: Record<string, unknown> | null = null;
+    let updatedAudioFields: Record<string, string> | null = null;
     const { fetchImpl, calls } = mockAnki({
       version: () => 6,
       deckNames: () => ['Duolingo::Greek'],
@@ -430,6 +463,10 @@ describe('syncToAnki — happy path', () => {
         storeMediaCount += 1;
         storeMediaPayload = params;
         return params['filename'] as string;
+      },
+      updateNoteFields: (params) => {
+        updatedAudioFields = (params as { note: { fields: Record<string, string> } }).note.fields;
+        return null;
       },
       addNotes: (params) => {
         addNotesPayload = params;
@@ -486,8 +523,9 @@ describe('syncToAnki — happy path', () => {
     expect(ap.notes[0]?.fields['LemmaKey']).toBe('el:σκύλος');
     expect(ap.notes[0]?.fields['TargetWithArticle']).toBe('ο σκύλος');
     expect(ap.notes[0]?.fields['POS']).toBe('noun (masc., sing.)');
-    expect(ap.notes[0]?.fields['Audio']).toBe(sp.filename ? `[sound:${sp.filename}]` : '');
+    expect(ap.notes[0]?.fields['Audio']).toBe('');
     expect(ap.notes[1]?.fields['Audio']).toBe('');
+    expect(updatedAudioFields?.['Audio']).toBe(sp.filename ? `[sound:${sp.filename}]` : '');
     expect(ap.notes[1]?.fields['Inflection']).toBe('1sg present');
     expect(ap.notes[1]?.fields['POS']).toBe('verb');
     expect(ap.notes[2]?.fields['POS']).toBe('phrase');
@@ -549,6 +587,7 @@ describe('syncToAnki — preflight duplicate skip', () => {
             LemmaKey: { value: 'el:b', order: 0 },
             Language: { value: 'el', order: 1 },
             Target: { value: 'b', order: 3 },
+            Audio: { value: '[sound:duolingo_b.mp3]', order: 9 },
           },
         },
       ],
@@ -1384,9 +1423,7 @@ describe('syncToAnki — storeMediaFile failure is not swallowed', () => {
           headers: { 'content-type': 'application/json' },
         });
       },
-      addNotes: () => {
-        throw new Error('should not be reached');
-      },
+      addNotes: () => [7777],
     });
     const audioFetchImpl = vi.fn(
       async () => new Response(new Uint8Array([1, 2, 3])),

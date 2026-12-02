@@ -70,14 +70,16 @@ const globalRef = globalThis as unknown as { chrome?: typeof chrome };
 describe('computeProgressFraction', () => {
   it('interpolates a determinate event within its step slice', async () => {
     const { computeProgressFraction } = await import('../src/popup/Popup');
-    // enrich spans [0.3, 0.9]; 25/100 within-step → 0.3 + 0.6*0.25 = 0.45.
+    // enrich spans [0.22, 0.62]; 25/100 -> 0.22 + 0.4*0.25 = 0.32.
     expect(
       computeProgressFraction({ step: 'enrich', current: 25, total: 100, message: '' }),
-    ).toBeCloseTo(0.45);
-    // sync-anki spans [0.9, 1]; a completed ratio lands at the top of the bar.
+    ).toBeCloseTo(0.32);
+    expect(
+      computeProgressFraction({ step: 'audio', current: 10, total: 10, message: '' }),
+    ).toBeCloseTo(1);
     expect(
       computeProgressFraction({ step: 'sync-anki', current: 10, total: 10, message: '' }),
-    ).toBeCloseTo(1);
+    ).toBeCloseTo(0.88);
   });
 
   it('clamps an out-of-range ratio into [start, end]', async () => {
@@ -283,7 +285,7 @@ describe('Popup smoke', () => {
     expect(root?.querySelector('.progress')).not.toBeNull();
 
     // A determinate enrich event (50%) puts the fill mid-track. enrich spans
-    // [0.3, 0.9], so 50/100 within-step → 0.6 overall → 60%.
+    // [0.22, 0.62], so 50/100 within-step -> 0.42 overall -> 42%.
     c._messageHandlers.forEach((h) =>
       h({
         type: 'progress',
@@ -291,8 +293,8 @@ describe('Popup smoke', () => {
       }),
     );
     const fill = root?.querySelector<HTMLElement>('.progress-fill');
-    expect(fill?.style.width).toBe('60%');
-    expect(root?.querySelector('.progress')?.getAttribute('aria-valuenow')).toBe('60');
+    expect(fill?.style.width).toBe('42%');
+    expect(root?.querySelector('.progress')?.getAttribute('aria-valuenow')).toBe('42');
   });
 
   it('renders an error state when sendMessage(getStatus) rejects', async () => {
