@@ -390,12 +390,6 @@ function buildFields(
   return { lemmaKey, fields };
 }
 
-interface BuiltNote {
-  lemmaKey: string;
-  fields: Record<string, string>;
-  language: string;
-}
-
 interface ExistingNote {
   noteId: number;
   fields: Record<string, string>;
