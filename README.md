@@ -316,3 +316,9 @@ In rough priority order:
   convention that best teaches its gender — Greek uses the definite
   article, French the indefinite (`une eau`, not the elided `l'eau`, so
   gender stays visible before a vowel).
+
+### Continuous integration
+
+The CI workflow runs on pull requests targeting `main` and on pushes to
+`main` or the `deepseek-anki` feature branch. It checks TypeScript,
+lint, formatting, test coverage, and the production extension build.
