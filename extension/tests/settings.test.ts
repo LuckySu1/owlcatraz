@@ -26,6 +26,7 @@ describe('loadSettings', () => {
     expect(settings.apiKey).toBe('sk-stored');
     expect(settings.deckNames).toEqual({});
     expect(settings.skipAudio).toBe(true);
+    expect(settings.ankiBatchSize).toBe(50);
   });
 
   it('reads a stored decks map', async () => {
@@ -147,6 +148,15 @@ describe('saveSettings', () => {
     await saveSettings(storage, { deckNames: { el: 'Foo', fr: '' } });
     const settings = await loadSettings(storage);
     expect(settings.deckNames).toEqual({ el: 'Foo' });
+  });
+});
+
+describe('saveSettings — Anki batch size', () => {
+  it('persists a supported batch size', async () => {
+    const storage = memoryStorage();
+    await saveSettings(storage, { ankiBatchSize: 100 });
+    const settings = await loadSettings(storage);
+    expect(settings.ankiBatchSize).toBe(100);
   });
 });
 

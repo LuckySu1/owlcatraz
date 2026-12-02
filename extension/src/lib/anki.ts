@@ -45,6 +45,8 @@ export interface SyncOptions {
   fetchImpl?: typeof fetch;
   audioFetchImpl?: typeof fetch;
   skipAudio?: boolean;
+  batchSize?: number;
+  onProgress?: (current: number, total: number, message: string) => void;
 }
 
 export interface SyncResult {
@@ -577,146 +579,117 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
     }
   }
 
+  let processed = result.skipped;
+  options.onProgress?.(processed, notes.length, 'Checking existing notes in Anki…');
+
   for (const u of toUpdate) {
-    // Reuse existing Audio if present — avoids re-downloading every MP3 just
-    // because we bumped build version. If the existing Audio is empty (e.g.
-    // a prior audio fetch failed), try again now.
-    //
-    // Known limitations (intentional trade-offs):
-    // - If the existing [sound:duolingo_<hash>.mp3] reference points at a
-    //   file the user has since deleted from Anki's media folder, the
-    //   broken reference is preserved. Detecting this would require a
-    //   getMediaFilesNames roundtrip per sync. Workaround: clear the Audio
-    //   field on the affected note and re-sync.
-    // - If Duolingo rotated the lexeme's audioURL (CDN churn, re-recording),
-    //   the hash-derived filename no longer matches the current URL but the
-    //   stale file plays correctly. Same-lemma re-recordings stay locked to
-    //   the older version. Same workaround.
     const existingAudio = u.existing.fields['Audio'] ?? '';
-    // Wrap the per-note update so a single AnkiConnect failure (rejected
-    // field shape, deck rename mid-sync, network glitch) doesn't kill the
-    // whole heal. Mirrors the per-null classification on the addNotes path
-    // — surface each failure through result.failed and continue.
     try {
-      const audioField =
-        existingAudio !== ''
-          ? existingAudio
-          : await maybeStoreAudio(u.note, options, invokeOpts, result);
+      const audioField = existingAudio !== ''
+        ? existingAudio
+        : await maybeStoreAudio(u.note, options, invokeOpts, result);
       const { fields } = buildFields(u.note, audioField);
       const nextTagList = nextTags(u.existing.tags, u.note.language);
       const fieldsChanged = !fieldsEqual(fields, u.existing.fields);
       if (fieldsChanged) {
-        await ankiInvoke(
-          'updateNoteFields',
-          { note: { id: u.existing.noteId, fields } },
-          invokeOpts,
-        );
+        await ankiInvoke('updateNoteFields', { note: { id: u.existing.noteId, fields } }, invokeOpts);
         result.updated += 1;
       } else {
-        // No content change — still counts as a skip from the user's POV.
         result.skipped += 1;
       }
-      // Tag swap is cheap and lets the next sync short-circuit. Issue even
-      // when fields were unchanged so the build tag advances. If this throws
-      // we still keep updated/skipped counts above accurate — the failure
-      // gets recorded but the field update already landed (next sync will
-      // retry only the tag swap via the same code path).
-      await ankiInvoke(
-        'updateNoteTags',
-        { note: u.existing.noteId, tags: nextTagList },
-        invokeOpts,
-      );
+      await ankiInvoke('updateNoteTags', { note: u.existing.noteId, tags: nextTagList }, invokeOpts);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       result.failed.push({ lemmaKey: u.lemmaKey, reason: `update failed: ${reason}` });
     }
+    processed += 1;
+    options.onProgress?.(processed, notes.length, `Checked/updated existing notes: ${String(processed)} / ${String(notes.length)}.`);
   }
 
-  if (toAddInputs.length === 0) return result;
-
-  const built: BuiltNote[] = [];
-  for (const ta of toAddInputs) {
-    const audioField = await maybeStoreAudio(ta.note, options, invokeOpts, result);
-    const { fields } = buildFields(ta.note, audioField);
-    built.push({ lemmaKey: ta.lemmaKey, fields, language: ta.note.language });
+  if (toAddInputs.length === 0) {
+    options.onProgress?.(notes.length, notes.length, `Finished: ${String(result.added)} added, ${String(result.skipped)} skipped.`);
+    return result;
   }
 
-  if (built.length === 0) return result;
+  const batchSize = options.batchSize ?? 50;
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new Error(`syncToAnki: batchSize must be a positive integer (got ${String(batchSize)})`);
+  }
 
-  const ankiNotes = built.map((b) => ({
-    deckName: options.deckName,
-    modelName,
-    fields: b.fields,
-    options: {
-      allowDuplicate: false,
-      duplicateScope: 'deck',
-      duplicateScopeOptions: {
-        deckName: options.deckName,
-        checkChildren: false,
-        checkAllModels: false,
-      },
-    },
-    tags: [NOTE_TAGS_BASE, b.language, BUILD_TAG_CURRENT],
-  }));
-
-  // AnkiConnect's addNotes diverges from the documented per-id-null result
-  // when notes fail to insert: it rolls the entire batch back and surfaces a
-  // top-level error `"['cannot create note because it is a duplicate', …]"`
-  // with one entry per failed note. Less likely now that we preflight via
-  // fetchExistingNotes, but a note could still be created in Anki between
-  // our preflight and addNotes. When the count of duplicate messages
-  // matches the batch size, treat the call as `[null, null, …]` and let the
-  // findNotes-based per-note classifier below decide skipped vs. truly-failed.
-  // Any other shape (partial failures, non-dup errors) rethrows so we don't
-  // silently drop unknown failures.
-  let ids: (number | null)[];
-  try {
-    ids = await ankiInvoke<(number | null)[]>('addNotes', { notes: ankiNotes }, invokeOpts);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const dupMatches = msg.match(/cannot create note because it is a duplicate/g);
-    if (
-      msg.includes('"addNotes"') &&
-      dupMatches !== null &&
-      dupMatches.length === ankiNotes.length
-    ) {
-      ids = new Array<number | null>(ankiNotes.length).fill(null);
-    } else {
-      throw err;
+  for (let offset = 0; offset < toAddInputs.length; offset += batchSize) {
+    const candidates = toAddInputs.slice(offset, offset + batchSize);
+    const built: BuiltNote[] = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i];
+      if (candidate === undefined) continue;
+      const audioField = await maybeStoreAudio(candidate.note, options, invokeOpts, result);
+      const { fields } = buildFields(candidate.note, audioField);
+      built.push({ lemmaKey: candidate.lemmaKey, fields, language: candidate.note.language });
+      options.onProgress?.(processed, notes.length, `Preparing audio and note data: ${String(offset + i + 1)} / ${String(toAddInputs.length)} new notes.`);
     }
-  }
-  if (!Array.isArray(ids) || ids.length !== built.length) {
-    throw new Error(
-      `AnkiConnect addNotes returned ${String(Array.isArray(ids) ? ids.length : 'non-array')} entries; expected ${String(built.length)}`,
+    if (built.length === 0) continue;
+
+    const ankiNotes = built.map((b) => ({
+      deckName: options.deckName,
+      modelName,
+      fields: b.fields,
+      options: {
+        allowDuplicate: false,
+        duplicateScope: 'deck',
+        duplicateScopeOptions: {
+          deckName: options.deckName,
+          checkChildren: false,
+          checkAllModels: false,
+        },
+      },
+      tags: [NOTE_TAGS_BASE, b.language, BUILD_TAG_CURRENT],
+    }));
+
+    let ids: (number | null)[];
+    try {
+      ids = await ankiInvoke<(number | null)[]>('addNotes', { notes: ankiNotes }, invokeOpts);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const dupMatches = msg.match(/cannot create note because it is a duplicate/g);
+      if (msg.includes('"addNotes"') && dupMatches !== null && dupMatches.length === ankiNotes.length) {
+        ids = new Array<number | null>(ankiNotes.length).fill(null);
+      } else {
+        // Earlier chunks remain committed; retry preflights them and continues
+        // with the first chunk that has not been written.
+        throw err;
+      }
+    }
+    if (!Array.isArray(ids) || ids.length !== built.length) {
+      throw new Error(`AnkiConnect addNotes returned ${String(Array.isArray(ids) ? ids.length : 'non-array')} entries; expected ${String(built.length)}`);
+    }
+
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      const b = built[i];
+      if (b === undefined) continue;
+      if (typeof id === 'number') {
+        result.added += 1;
+        continue;
+      }
+      const query = `deck:"${escapeAnkiQueryValue(options.deckName)}" LemmaKey:"${escapeAnkiQueryValue(b.lemmaKey)}"`;
+      const found = await ankiInvoke<number[]>('findNotes', { query }, invokeOpts);
+      if (Array.isArray(found) && found.length >= 1) {
+        result.skipped += 1;
+      } else {
+        result.failed.push({ lemmaKey: b.lemmaKey, reason: 'addNotes returned null but no existing note found' });
+      }
+    }
+
+    processed += candidates.length;
+    options.onProgress?.(
+      Math.min(processed, notes.length),
+      notes.length,
+      `Wrote batch ${String(Math.floor(offset / batchSize) + 1)}: ${String(processed)} / ${String(notes.length)} notes processed.`,
     );
   }
 
-  for (let i = 0; i < ids.length; i += 1) {
-    const id = ids[i];
-    const b = built[i];
-    if (b === undefined) continue;
-    if (typeof id === 'number') {
-      result.added += 1;
-      continue;
-    }
-    // null — either a duplicate (allowDuplicate=false) or a real failure.
-    // Anki field-search syntax is `field:"value"` — quotes around the VALUE,
-    // not around the field:value pair. Wrapping the whole pair (as in older
-    // drafts of this code) becomes a phrase search across all fields and
-    // never matches a real note. See https://docs.ankiweb.net/searching.html.
-    const query = `deck:"${escapeAnkiQueryValue(options.deckName)}" LemmaKey:"${escapeAnkiQueryValue(b.lemmaKey)}"`;
-    const found = await ankiInvoke<number[]>('findNotes', { query }, invokeOpts);
-    if (Array.isArray(found) && found.length >= 1) {
-      result.skipped += 1;
-    } else {
-      result.failed.push({
-        lemmaKey: b.lemmaKey,
-        reason: 'addNotes returned null but no existing note found',
-      });
-    }
-  }
-
   return result;
+}
 }
 
 // Exported for tests so they can introspect the model creation payload without

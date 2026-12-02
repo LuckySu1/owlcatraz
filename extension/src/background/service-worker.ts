@@ -102,6 +102,8 @@ function dispatchStartSync(msg: StartSyncMessage): StartSyncAck {
         deckName,
         skipAudio: msg.settings.skipAudio,
         language: msg.language,
+        refreshLexemes: msg.refreshLexemes === true,
+        ankiBatchSize: msg.settings.ankiBatchSize,
         cookies: chrome.cookies,
         storage: chromeStorageAdapter(),
         fetchImpl: fetch.bind(globalThis),
@@ -162,6 +164,7 @@ async function handleGetStatus(): Promise<StatusMessage> {
       loggedIn: true,
       userId,
       courseLanguage: course?.learningLanguage ?? null,
+      fromLanguage: course?.fromLanguage ?? null,
       error: null,
     };
   } catch (err) {
@@ -182,6 +185,7 @@ function notLoggedIn(): StatusMessage {
     loggedIn: false,
     userId: null,
     courseLanguage: null,
+    fromLanguage: null,
     error: null,
   };
 }

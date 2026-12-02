@@ -1460,3 +1460,42 @@ describe('syncToAnki — defaults', () => {
     expect(__test.DEFAULT_ANKI_URL).toBe(DEFAULT_URL);
   });
 });
+
+
+describe('syncToAnki — chunked writes', () => {
+  it('writes new notes in the configured batch size and reports progress', async () => {
+    const notes: NoteData[] = ['a', 'b', 'c', 'd', 'e'].map((text) => ({
+      language: 'el',
+      lexeme: lex({ text }),
+      enrichment: enr({ text, lemma: text }),
+    }));
+    const batchSizes: number[] = [];
+    const progress: { current: number; total: number; message: string }[] = [];
+    const { fetchImpl } = mockAnki({
+      version: () => 6,
+      deckNames: () => ['Duolingo::Greek'],
+      modelNames: () => ['Duolingo Word'],
+      modelFieldNames: () => [...__test.NOTE_TYPE_FIELDS],
+      modelTemplates: () => currentTemplates(),
+      findNotes: () => [],
+      addNotes: (params) => {
+        const batch = params['notes'] as unknown[];
+        batchSizes.push(batch.length);
+        return batch.map((_, index) => index + 100);
+      },
+    });
+
+    const result = await syncToAnki(notes, {
+      deckName: 'Duolingo::Greek',
+      fetchImpl,
+      batchSize: 2,
+      onProgress: (current, total, message) => progress.push({ current, total, message }),
+    });
+
+    expect(batchSizes).toEqual([2, 2, 1]);
+    expect(result.added).toBe(5);
+    expect(progress.some((p) => p.message.includes('Wrote batch 1'))).toBe(true);
+    expect(progress.at(-1)?.current).toBe(5);
+    expect(progress.at(-1)?.total).toBe(5);
+  });
+});

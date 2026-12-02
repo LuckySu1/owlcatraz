@@ -5,6 +5,7 @@ export interface StartSyncMessage {
   type: 'startSync';
   settings: Settings;
   language: string;
+  refreshLexemes?: boolean;
 }
 
 export interface GetStatusMessage {
@@ -33,9 +34,7 @@ export interface StatusMessage {
   loggedIn: boolean;
   userId: string | null;
   courseLanguage: string | null;
-  // Set when the JWT cookie was present but the profile fetch failed
-  // (expired session, network blip, etc.). Distinct from `loggedIn=false`
-  // which means "no cookie at all".
+  fromLanguage: string | null;
   error: string | null;
 }
 

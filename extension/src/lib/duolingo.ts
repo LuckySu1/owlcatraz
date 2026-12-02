@@ -1,4 +1,4 @@
-import { isLexemesPage, type Lexeme } from '../types';
+import { isLexemesPage, type Lexeme, type LexemesPage } from '../types';
 
 export interface ProgressedSkill {
   finishedLevels: number;
@@ -15,6 +15,8 @@ export interface CourseInfo {
 export interface FetchLexemesOptions {
   pageSize?: number;
   sortBy?: 'LEARNED_DATE' | 'ALPHABETICAL';
+  startIndex?: number;
+  onPage?: (page: LexemesPage, requestedStartIndex: number) => void | Promise<void>;
   fetchImpl?: typeof fetch;
 }
 
@@ -145,7 +147,7 @@ export async function* fetchLearnedLexemes(
     progressedSkills,
   });
 
-  let startIndex: number | null = 0;
+  let startIndex: number | null = options.startIndex ?? 0;
   let iterations = 0;
   while (startIndex !== null) {
     if (iterations >= MAX_PAGINATION_ITERATIONS) {
@@ -155,10 +157,11 @@ export async function* fetchLearnedLexemes(
     }
     iterations += 1;
 
+    const requestedStartIndex = startIndex;
     const url = new URL(path, DUOLINGO_ORIGIN);
     url.searchParams.set('limit', String(pageSize));
     url.searchParams.set('sortBy', sortBy);
-    url.searchParams.set('startIndex', String(startIndex));
+    url.searchParams.set('startIndex', String(requestedStartIndex));
 
     const response = await f(url.toString(), {
       method: 'POST',
@@ -179,6 +182,9 @@ export async function* fetchLearnedLexemes(
     for (const lexeme of json.learnedLexemes) {
       yield lexeme;
     }
+    // Persist at page boundaries: an interrupted run only needs to retry the
+    // last page, not the entire vocabulary.
+    await options.onPage?.(json, requestedStartIndex);
     startIndex = json.pagination.nextStartIndex;
   }
 }

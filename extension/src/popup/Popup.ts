@@ -1,4 +1,5 @@
 import {
+  ANKI_BATCH_SIZES,
   DEFAULT_SETTINGS,
   loadSettings,
   saveSettings,
@@ -13,7 +14,13 @@ import {
   resolveDeckName,
 } from '../lib/lang/registry';
 import type { PopupMessage, StartSyncAck, StatusMessage, SWMessage } from '../lib/messages';
-import type { FullSyncResult, SyncProgress, SyncStep } from '../lib/sync';
+import {
+  getSavedLexemeSnapshotStatus,
+  type FullSyncResult,
+  type SavedLexemeSnapshotStatus,
+  type SyncProgress,
+  type SyncStep,
+} from '../lib/sync';
 
 type View =
   | { kind: 'loading' }
@@ -35,6 +42,7 @@ interface State {
   settings: Settings;
   showSettings: boolean;
   status: StatusMessage | null;
+  snapshotStatus: SavedLexemeSnapshotStatus | null;
 }
 
 function escapeHTML(s: string): string {
@@ -137,6 +145,38 @@ function renderDeckNameField(state: State): string {
   `;
 }
 
+function renderSyncControls(state: State, again = false): string {
+  const snapshot = state.snapshotStatus ?? {
+    kind: 'none' as const,
+    count: 0 as const,
+    total: null,
+    updatedAt: null,
+  };
+  const syncId = again ? 'sync-again' : 'sync';
+  const refreshId = again ? 'refresh-words-again' : 'refresh-words';
+  const primaryLabel =
+    snapshot.kind === 'complete'
+      ? 'Sync saved words to Anki'
+      : snapshot.kind === 'partial'
+        ? 'Resume interrupted fetch & sync'
+        : 'Fetch Duolingo words & sync';
+  const summary =
+    snapshot.kind === 'complete'
+      ? `Saved word list: ${String(snapshot.count)} words. Normal sync reuses it without downloading the list again. Last saved: ${new Date(snapshot.updatedAt).toLocaleString()}.`
+      : snapshot.kind === 'partial'
+        ? `Interrupted fetch checkpoint: ${String(snapshot.count)} words saved${snapshot.total === null ? '' : ` / ${String(snapshot.total)}`}. Sync resumes from the last saved page.`
+        : 'First sync fetches the Duolingo word list and saves each completed page locally.';
+  const refreshLabel = snapshot.kind === 'partial' ? 'Restart full fetch' : 'Refresh words from Duolingo';
+  const refreshButton =
+    snapshot.kind === 'none'
+      ? ''
+      : `<button class="link" id="${refreshId}" style="margin-left:8px;">${refreshLabel}</button>`;
+  return `
+    <div class="row"><button class="primary" id="${syncId}">${primaryLabel}</button>${refreshButton}</div>
+    <div class="muted">${escapeHTML(summary)}</div>
+  `;
+}
+
 function renderSettingsPanel(state: State): string {
   if (!state.showSettings) {
     return `<div class="row"><button class="link" id="open-settings">Settings</button></div>`;
@@ -153,6 +193,10 @@ function renderSettingsPanel(state: State): string {
       <input id="api-key" type="password" value="${escapeHTML(state.settings.apiKey)}" placeholder="sk-…" autocomplete="off" />
       ${warn}
       ${renderDeckNameField(state)}
+      <label for="anki-batch-size" style="display:block; margin-top:10px;">Anki write batch size</label>
+      <select id="anki-batch-size" style="width:100%;">
+        ${ANKI_BATCH_SIZES.map((size) => `<option value="${String(size)}" ${state.settings.ankiBatchSize === size ? 'selected' : ''}>${String(size)} notes per write</option>`).join('')}
+      </select>
       <label style="display:flex; align-items:center; gap:6px; margin-top:8px;">
         <input id="skip-audio" type="checkbox" ${skipChecked} />
         <span>Skip audio</span>
@@ -196,7 +240,7 @@ function renderView(state: State): string {
       const module = getLanguageModule(view.language);
       return `
         <div class="row">Logged in as user <strong>${escapeHTML(view.userId)}</strong>, course <strong>${escapeHTML(module.displayName)}</strong>.</div>
-        <div class="row"><button class="primary" id="sync">Sync to Anki</button></div>`;
+        ${renderSyncControls(state)}`;
     }
     case 'syncing':
       return `
@@ -206,7 +250,7 @@ function renderView(state: State): string {
       return `
         <div class="row"><strong>Done.</strong></div>
         ${renderStats(view.result)}
-        <div class="row" style="margin-top:8px;"><button class="primary" id="sync-again">Sync again</button></div>`;
+        ${renderSyncControls(state, true)}`;
     }
     case 'error':
       return `
@@ -245,6 +289,7 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     settings: { ...DEFAULT_SETTINGS },
     showSettings: false,
     status: null,
+    snapshotStatus: null,
   };
 
   const rerender = (): void => {
@@ -254,9 +299,13 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
 
   function wireEvents(): void {
     const sync = target?.querySelector<HTMLButtonElement>('#sync');
-    if (sync) sync.addEventListener('click', () => void startSync());
+    if (sync) sync.addEventListener('click', () => void startSync(false));
     const syncAgain = target?.querySelector<HTMLButtonElement>('#sync-again');
-    if (syncAgain) syncAgain.addEventListener('click', () => void startSync());
+    if (syncAgain) syncAgain.addEventListener('click', () => void startSync(false));
+    const refreshWords = target?.querySelector<HTMLButtonElement>('#refresh-words');
+    if (refreshWords) refreshWords.addEventListener('click', () => void startSync(true));
+    const refreshWordsAgain = target?.querySelector<HTMLButtonElement>('#refresh-words-again');
+    if (refreshWordsAgain) refreshWordsAgain.addEventListener('click', () => void startSync(true));
     const tryAgain = target?.querySelector<HTMLButtonElement>('#try-again');
     if (tryAgain) tryAgain.addEventListener('click', () => void refreshStatus());
     const openSettings = target?.querySelector<HTMLButtonElement>('#open-settings');
@@ -297,6 +346,29 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
       skipInput.addEventListener('change', () => {
         state.settings.skipAudio = skipInput.checked;
       });
+    const batchInput = target?.querySelector<HTMLSelectElement>('#anki-batch-size');
+    if (batchInput)
+      batchInput.addEventListener('change', () => {
+        state.settings.ankiBatchSize = Number(batchInput.value) as Settings['ankiBatchSize'];
+      });
+  }
+
+  async function refreshSnapshotStatus(): Promise<void> {
+    const status = state.status;
+    if (
+      status?.loggedIn &&
+      status.userId !== null &&
+      status.courseLanguage !== null &&
+      typeof status.fromLanguage === 'string'
+    ) {
+      state.snapshotStatus = await getSavedLexemeSnapshotStatus(storage, {
+        userId: status.userId,
+        learningLanguage: status.courseLanguage,
+        fromLanguage: status.fromLanguage,
+      });
+    } else {
+      state.snapshotStatus = null;
+    }
   }
 
   async function refreshStatus(): Promise<void> {
@@ -315,6 +387,7 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
         return;
       }
       state.status = status;
+      await refreshSnapshotStatus();
       state.view = deriveViewFromStatus(status, state.settings);
       rerender();
     } catch (err) {
@@ -338,8 +411,8 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     rerender();
   }
 
-  async function startSync(): Promise<void> {
-    const language = activeLanguageFromView(state.view);
+  async function startSync(refreshLexemes = false): Promise<void> {
+    const language = activeLanguageFromView(state.view) ?? state.status?.courseLanguage ?? null;
     if (language === null) {
       state.view = {
         kind: 'error',
@@ -365,6 +438,7 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
         type: 'startSync',
         settings: state.settings,
         language,
+        refreshLexemes,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -395,9 +469,11 @@ export async function renderPopup(target: HTMLElement | null): Promise<void> {
     } else if (msg.type === 'syncResult') {
       state.view = { kind: 'done', result: msg.result };
       rerender();
+      void refreshSnapshotStatus().then(rerender);
     } else if (msg.type === 'syncError') {
       state.view = { kind: 'error', message: msg.error };
       rerender();
+      void refreshSnapshotStatus().then(rerender);
     }
   });
 

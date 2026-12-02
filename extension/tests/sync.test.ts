@@ -315,6 +315,47 @@ describe('runFullSync — French → Chinese', () => {
   });
 });
 
+
+  it('reuses the completed Duolingo snapshot and enrichment cache on subsequent syncs', async () => {
+    const { fetchImpl, callsByHost } = routedFetch({
+      profile: { currentCourse: { learningLanguage: 'fr', fromLanguage: 'en' } },
+      lexemes: [lex('maison', ['house'])],
+      llmEnrichments: [
+        {
+          text: 'maison',
+          pos: 'noun',
+          gender: 'f',
+          number: 'singular',
+          article: 'une',
+          lemma: 'maison',
+          inflection: null,
+          notes: null,
+          meaningZh: '房子',
+        },
+      ],
+    });
+    const storage = memoryStorage();
+    const config = {
+      apiKey: 'sk-test',
+      deckName: 'Duolingo::French',
+      skipAudio: true,
+      language: 'fr',
+      cookies: makeCookies(JWT_FOR_42),
+      storage,
+      fetchImpl,
+    };
+
+    await runFullSync(config);
+    expect(callsByHost['www.duolingo.com']).toBe(2);
+    expect(callsByHost['api.deepseek.com']).toBe(1);
+
+    await runFullSync(config);
+    // A repeat sync checks the account profile, but does not download the
+    // learned-word pages or call DeepSeek again when both caches are present.
+    expect(callsByHost['www.duolingo.com']).toBe(3);
+    expect(callsByHost['api.deepseek.com']).toBe(1);
+  });
+
 describe('runFullSync — auth errors', () => {
   it('throws "Log in to Duolingo" when no JWT cookie is present', async () => {
     const { fetchImpl } = routedFetch({});
