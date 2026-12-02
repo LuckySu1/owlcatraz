@@ -53,10 +53,13 @@ jobs:
       - run: pnpm format:check
       - run: pnpm coverage
       - run: pnpm build
+        env:
+          VERSION: 0.2.0
+          VERSION_NAME: 0.2.0-resumable
 
       - name: Package extension
         run: |
-          zip -qr owlcatraz-resumable-anki.zip dist -x '*.map'
+          (cd dist && zip -qr ../owlcatraz-resumable-anki.zip . -x '*.map')
 
       - uses: actions/upload-artifact@v7
         with:
