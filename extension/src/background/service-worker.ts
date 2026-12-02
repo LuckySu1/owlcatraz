@@ -174,6 +174,7 @@ async function handleGetStatus(): Promise<StatusMessage> {
       loggedIn: true,
       userId,
       courseLanguage: null,
+      fromLanguage: null,
       error: `Could not read your Duolingo profile: ${message}`,
     };
   }

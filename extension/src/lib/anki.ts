@@ -690,7 +690,6 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
 
   return result;
 }
-}
 
 // Exported for tests so they can introspect the model creation payload without
 // reaching into module internals.
