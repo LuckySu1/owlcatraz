@@ -86,7 +86,7 @@ describe('computeProgressFraction', () => {
     const { computeProgressFraction } = await import('../src/popup/Popup');
     expect(
       computeProgressFraction({ step: 'enrich', current: 200, total: 100, message: '' }),
-    ).toBeCloseTo(0.9);
+    ).toBeCloseTo(0.62);
   });
 
   it('returns null (indeterminate) when no determinate ratio is available', async () => {

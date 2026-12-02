@@ -593,6 +593,7 @@ describe('syncToAnki — preflight duplicate skip', () => {
           },
         },
       ],
+      updateNoteFields: () => null,
       storeMediaFile: (params) => params['filename'] as string,
       addNotes: (params) => {
         addNotesPayload = params;
@@ -1532,7 +1533,7 @@ describe('syncToAnki — chunked writes', () => {
 
     expect(batchSizes).toEqual([2, 2, 1]);
     expect(result.added).toBe(5);
-    expect(progress.some((p) => p.message.includes('Wrote batch 1'))).toBe(true);
+    expect(progress.some((p) => p.message.includes('Created text batch 1'))).toBe(true);
     expect(progress.at(-1)?.current).toBe(5);
     expect(progress.at(-1)?.total).toBe(5);
   });

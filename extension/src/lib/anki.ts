@@ -276,7 +276,9 @@ export async function ensureNoteType(modelName: string, options: InvokeOptions):
       existing.every((field, index) => field === expectedFields[index]);
     if (!valid) {
       throw new Error(
-        `Anki note type "${modelName}" has an unsupported field layout. Expected [${expectedFields.join(', ')}], got [${Array.isArray(existing) ? existing.join(', ') : String(existing)}]. No notes were changed.`,
+        `Anki note type "${modelName}" already exists but its fields do not match this extension's schema. ` +
+          `Expected [${expectedFields.join(', ')}], got [${Array.isArray(existing) ? existing.join(', ') : String(existing)}]. ` +
+          'No notes were changed. Check the field names/order or use a fresh note type.',
       );
     }
     const stored = (await ankiInvoke<unknown>('modelTemplates', { modelName }, options)) as Record<
@@ -703,7 +705,7 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
     }
     if (!Array.isArray(ids) || ids.length !== built.length) {
       throw new Error(
-        `AnkiConnect addNotes returned an unexpected number of IDs; expected ${String(built.length)}.`,
+        `AnkiConnect addNotes returned ${String(Array.isArray(ids) ? ids.length : 'non-array')} entries; expected ${String(built.length)}`,
       );
     }
     for (let index = 0; index < ids.length; index += 1) {
@@ -720,7 +722,7 @@ export async function syncToAnki(notes: NoteData[], options: SyncOptions): Promi
         else
           result.failed.push({
             lemmaKey: builtNote.lemmaKey,
-            reason: 'addNotes returned null but no existing note was found',
+            reason: 'addNotes returned null but no existing note found',
           });
       } else {
         result.added += 1;
